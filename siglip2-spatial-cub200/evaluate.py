@@ -2,7 +2,7 @@
 
 import os
 import time
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -12,29 +12,43 @@ from config import BEST_MODEL, Config
 from data_cub import build_dataloaders, ensure_cub200, load_cub_class_names
 
 
+BaseCache = Tuple[torch.Tensor, torch.Tensor]  # (v_base features (N, D) on device, labels (N,) on device)
+
+
+@torch.no_grad()
+def compute_base_cache(model, loader, device: torch.device, desc: str = "Caching frozen features") -> BaseCache:
+    """Run the frozen SigLIP 2 tower once over a *non-shuffled, non-augmented* loader.
+
+    Branch A is frozen and the test transform is deterministic, so these features are
+    identical every epoch; caching them removes the dominant cost of per-epoch evaluation
+    without changing any result.
+    """
+    model.eval()
+    feats, labels = [], []
+    for images, y in tqdm(loader, desc=desc, leave=False):
+        feats.append(model.encode_base(images.to(device, non_blocking=True)))
+        labels.append(y.to(device))
+    return torch.cat(feats), torch.cat(labels)
+
+
 @torch.no_grad()
 def run_evaluation(model, loader, device: torch.device, force_zero_alpha: bool = False,
                    criterion: Optional[nn.Module] = None, measure_latency: bool = False,
-                   desc: str = "eval") -> Dict[str, float]:
-    """Top-1 / Top-5 accuracy (%) over the whole loader, optional loss and GPU latency."""
+                   desc: str = "eval", base_cache: Optional[BaseCache] = None) -> Dict[str, float]:
+    """Top-1 / Top-5 accuracy (%) over the whole loader, optional loss and GPU latency.
+
+    With ``base_cache`` (from :func:`compute_base_cache` on the same loader), Branch A is
+    not re-run; the baseline (``force_zero_alpha=True``) then needs no images at all.
+    Do not combine ``base_cache`` with ``measure_latency`` (latency would exclude Branch A).
+    """
     model.eval()
     use_cuda = device.type == "cuda"
     correct1 = correct5 = total = 0
     loss_sum = 0.0
     fwd_time = 0.0
 
-    for images, labels in tqdm(loader, desc=desc, leave=False):
-        images = images.to(device, non_blocking=True)
-        labels = labels.to(device, non_blocking=True)
-
-        if measure_latency and use_cuda:
-            torch.cuda.synchronize(device)
-        t0 = time.perf_counter()
-        logits = model(images, force_zero_alpha=force_zero_alpha)
-        if measure_latency and use_cuda:
-            torch.cuda.synchronize(device)
-        fwd_time += time.perf_counter() - t0
-
+    def accumulate(logits: torch.Tensor, labels: torch.Tensor) -> None:
+        nonlocal correct1, correct5, total, loss_sum
         if criterion is not None:
             loss_sum += criterion(logits, labels).item() * labels.size(0)
         top5 = logits.topk(min(5, logits.size(1)), dim=1).indices
@@ -42,6 +56,32 @@ def run_evaluation(model, loader, device: torch.device, force_zero_alpha: bool =
         correct1 += hits[:, 0].sum().item()
         correct5 += hits.any(dim=1).sum().item()
         total += labels.size(0)
+
+    if base_cache is not None and force_zero_alpha:
+        feats, labels = base_cache
+        for s in range(0, feats.size(0), 1024):
+            accumulate(model(None, force_zero_alpha=True, v_base=feats[s:s + 1024]), labels[s:s + 1024])
+    else:
+        offset = 0
+        for images, labels in tqdm(loader, desc=desc, leave=False):
+            images = images.to(device, non_blocking=True)
+            labels = labels.to(device, non_blocking=True)
+            v_base = None
+            if base_cache is not None:
+                n = labels.size(0)
+                v_base = base_cache[0][offset:offset + n]
+                if not torch.equal(base_cache[1][offset:offset + n], labels):
+                    raise RuntimeError("base_cache does not match loader order (loader must not shuffle)")
+                offset += n
+
+            if measure_latency and use_cuda:
+                torch.cuda.synchronize(device)
+            t0 = time.perf_counter()
+            logits = model(images, force_zero_alpha=force_zero_alpha, v_base=v_base)
+            if measure_latency and use_cuda:
+                torch.cuda.synchronize(device)
+            fwd_time += time.perf_counter() - t0
+            accumulate(logits, labels)
 
     return {
         "top1": 100.0 * correct1 / total,

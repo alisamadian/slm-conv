@@ -7,6 +7,8 @@ from typing import Dict, List, Optional
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import transformers
+from packaging import version
 from transformers import AutoModel, AutoProcessor
 
 from modules import SpatialPyramidBranch
@@ -49,7 +51,9 @@ class DualStreamSigLIP2(nn.Module):
         self.frozen_dtype = torch.float16 if self.use_cuda else torch.float32
         self.num_classes = len(class_names)
 
-        full_model = AutoModel.from_pretrained(model_id, torch_dtype=self.frozen_dtype)
+        # transformers >= 4.56 renamed `torch_dtype` -> `dtype`; older versions silently ignore `dtype`.
+        dtype_kw = "dtype" if version.parse(transformers.__version__) >= version.parse("4.56.0") else "torch_dtype"
+        full_model = AutoModel.from_pretrained(model_id, **{dtype_kw: self.frozen_dtype})
         full_model.eval()
 
         if precomputed_prototypes is None:
@@ -116,8 +120,10 @@ class DualStreamSigLIP2(nn.Module):
     def logit_scale(self) -> torch.Tensor:
         return self.log_scale.clamp(math.log(5.0), math.log(60.0)).exp()
 
-    def forward(self, pixel_values: torch.Tensor, force_zero_alpha: bool = False) -> torch.Tensor:
-        v_base = self.encode_base(pixel_values)
+    def forward(self, pixel_values: torch.Tensor, force_zero_alpha: bool = False,
+                v_base: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """``v_base`` may be passed in pre-computed (frozen-feature cache for the fixed test set)."""
+        v_base = self.encode_base(pixel_values) if v_base is None else F.normalize(v_base.float(), dim=-1)
         if force_zero_alpha:
             # alpha = 0 makes v_spatial irrelevant; skip Branch B (mathematically identical).
             v_final = F.normalize(v_base, dim=-1)

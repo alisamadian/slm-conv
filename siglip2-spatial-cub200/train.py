@@ -15,7 +15,7 @@ from tqdm.auto import tqdm
 
 from config import BEST_MODEL, CHECKPOINT_LATEST, METRICS_CSV, Config
 from data_cub import build_dataloaders, ensure_cub200, load_cub_class_names
-from evaluate import run_evaluation
+from evaluate import compute_base_cache, run_evaluation
 from model import DualStreamSigLIP2
 
 METRIC_FIELDS = ["epoch", "train_loss", "train_acc", "test_loss", "test_top1", "test_top5",
@@ -136,6 +136,12 @@ def main() -> None:
     criterion = nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing)
     scaler = torch.amp.GradScaler("cuda", enabled=use_cuda)
 
+    # ---- Frozen test-feature cache (Branch A is frozen + test transform is deterministic) ----
+    t_cache = time.time()
+    test_cache = compute_base_cache(model, test_loader, device, desc="Caching frozen test features")
+    print(f"[cache] frozen SigLIP 2 test features {tuple(test_cache[0].shape)} cached in "
+          f"{time.time() - t_cache:.0f}s (reused for every evaluation)")
+
     # ---- Resume or fresh start ----
     if ckpt is not None:
         model.load_trainable_state_dict(ckpt["model"])
@@ -163,7 +169,7 @@ def main() -> None:
         print("[epoch 0] Baseline evaluation: frozen SigLIP 2 zero-shot (alpha = 0.0)")
         t0 = time.time()
         base = run_evaluation(model, test_loader, device, force_zero_alpha=True,
-                              criterion=criterion, desc="Epoch 0 baseline")
+                              criterion=criterion, desc="Epoch 0 baseline", base_cache=test_cache)
         print(f"[epoch 0] test_loss={base['loss']:.4f} top1={base['top1']:.2f}% top5={base['top5']:.2f}% "
               f"({base['num_images']} images)")
         append_metrics(metrics_path, {
@@ -186,7 +192,9 @@ def main() -> None:
             torch.cuda.reset_peak_memory_stats(device)
 
         optimizer.zero_grad(set_to_none=True)
-        loss_sum, correct, seen = 0.0, 0, 0
+        loss_sum = torch.zeros((), device=device)  # accumulated on-GPU: no per-step host sync
+        correct = torch.zeros((), device=device, dtype=torch.long)
+        seen = 0
         pbar = tqdm(train_loader, desc=f"Epoch {epoch}/{cfg.epochs}", leave=False)
         for i, (images, labels) in enumerate(pbar):
             images = images.to(device, non_blocking=True)
@@ -205,17 +213,20 @@ def main() -> None:
                 optimizer.zero_grad(set_to_none=True)
 
             bs = labels.size(0)
-            loss_sum += loss.item() * bs
-            correct += (logits.argmax(dim=1) == labels).sum().item()
+            loss_sum += loss.detach() * bs
+            correct += (logits.detach().argmax(dim=1) == labels).sum()
             seen += bs
-            pbar.set_postfix(loss=f"{loss_sum / seen:.4f}", acc=f"{100.0 * correct / seen:.1f}",
-                             alpha=f"{model.alpha.item():.3f}")
+            if (i + 1) % 25 == 0 or (i + 1) == num_batches:
+                pbar.set_postfix(loss=f"{loss_sum.item() / seen:.4f}",
+                                 acc=f"{100.0 * correct.item() / seen:.1f}",
+                                 alpha=f"{model.alpha.item():.3f}")
 
         scheduler.step()
-        train_loss = loss_sum / seen
-        train_acc = 100.0 * correct / seen
+        train_loss = loss_sum.item() / seen
+        train_acc = 100.0 * correct.item() / seen
 
-        res = run_evaluation(model, test_loader, device, criterion=criterion, desc=f"Eval {epoch}")
+        res = run_evaluation(model, test_loader, device, criterion=criterion, desc=f"Eval {epoch}",
+                             base_cache=test_cache)
         epoch_time = time.time() - t0
         alpha_v = model.alpha.item()
         scale_v = model.logit_scale().item()

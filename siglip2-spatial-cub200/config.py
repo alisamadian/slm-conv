@@ -16,8 +16,8 @@ class Config:
     drive_save_dir: str = "/content/drive/MyDrive/siglip2_spatial_cub200"
 
     # Optimisation
-    batch_size: int = 16
-    grad_accum_steps: int = 2  # effective batch size 32
+    batch_size: int = 32
+    grad_accum_steps: int = 1  # effective batch size 32 (same as 16 x 2; better BatchNorm statistics)
     epochs: int = 20
     lr_branch: float = 3e-4
     lr_alpha: float = 1e-2

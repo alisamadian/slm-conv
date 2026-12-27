@@ -25,12 +25,12 @@ class Config:
     branch_width: int = 256
     token_dropout: float = 0.15
     branch_dropout: float = 0.4
-    learn_prototypes: bool = False  # optional zero-init residual on text prototypes for ablations
+    learn_prototypes: bool = True  # optional zero-init residual on text prototypes for ablations
 
     # Optimisation
     batch_size: int = 32
     grad_accum_steps: int = 1  # effective batch size 32
-    epochs: int = 20
+    epochs: int = 25
     lr_branch: float = 3e-4
     lr_alpha: float = 2e-3  # smooth residual growth for alpha and logit_scale
     lr_proto: float = 1e-4  # used only when learn_prototypes=True

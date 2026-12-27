@@ -35,6 +35,7 @@ METRIC_FIELDS = [
 
 STRUCTURAL_KEYS = (
     "model_id",
+    "image_size",
     "branch_width",
     "multilayer_fusion",
     "learn_prototypes",
@@ -51,6 +52,8 @@ def set_seed(seed: int) -> None:
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
 
 
 def atomic_save(obj, path: str) -> None:
@@ -212,7 +215,7 @@ def main() -> None:
     train_loader = build_dataloader(cfg, split="train", generator=generator)
     val_loader = build_dataloader(cfg, split="val")
     print(f"[data] split verified (0 overlap): train={n_tr} val={n_va} "
-          f"(test={n_te} held out for evaluate.py) | batch={cfg.batch_size} x accum={cfg.grad_accum_steps}")
+          f"(test={n_te} held out for evaluate.py) | img={cfg.image_size} | batch={cfg.batch_size} x accum={cfg.grad_accum_steps}")
 
     # ---- Model ----
     model = DualStreamSigLIP2(

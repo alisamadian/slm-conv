@@ -6,8 +6,8 @@ from dataclasses import dataclass
 @dataclass
 class Config:
     # Frozen Branch A (SigLIP 2)
-    model_id: str = "google/siglip2-so400m-patch16-384"
-    image_size: int = 384
+    model_id: str = "google/siglip2-so400m-patch16-512"
+    image_size: int = 512
     embed_dim: int = 1152
     num_classes: int = 200
 
@@ -21,11 +21,11 @@ class Config:
     val_fraction: float = 0.1  # ~3 images per class -> 600 val / 5,394 train
     split_seed: int = 0
 
-    # Spatial Branch B (CoordConv + CBAM over the frozen 24x24 SigLIP 2 patch grid)
+    # Spatial Branch B (CoordConv + CBAM over frozen SigLIP 2 patch grid: 24x24 @ 384 / 32x32 @ 512)
     branch_width: int = 256
     token_dropout: float = 0.15
     branch_dropout: float = 0.4
-    multilayer_fusion: bool = False   # fuse 3 ViT depths (e.g. layers 18, 23, 27) via learned softmax weights
+    multilayer_fusion: bool = True   # fuse 3 ViT depths (e.g. layers 18, 23, 27) via learned softmax weights
     learn_prototypes: bool = False   # optional zero-init residual on text prototypes for ablations
 
     # Optimisation

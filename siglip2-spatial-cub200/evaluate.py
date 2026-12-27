@@ -23,7 +23,7 @@ def compute_vision_cache(model, loader, device: torch.device,
                          desc: str = "Caching frozen vision features") -> VisionCache:
     """Run frozen SigLIP 2 once over a *non-shuffled, deterministic* loader (e.g. val split).
 
-    Pre-allocates storage directly on the target device (GPU whenever >= 4.0 GiB of free VRAM
+    Pre-allocates storage directly on the target device (GPU whenever >= 5.5 GiB of free VRAM
     headroom remains after caching, else CPU) to avoid a ``torch.cat`` double-memory spike.
     """
     model.eval()
@@ -44,7 +44,7 @@ def compute_vision_cache(model, loader, device: torch.device,
             if device.type == "cuda":
                 free_bytes, _ = torch.cuda.mem_get_info(device)
                 total_grid_bytes = n_total * pg[0].numel() * pg.element_size()
-                if free_bytes - total_grid_bytes >= 4 * (1024 ** 3):
+                if free_bytes - total_grid_bytes >= int(5.5 * (1024 ** 3)):
                     grid_dev = device
             grid_all = torch.empty((n_total, *pg.shape[1:]), dtype=pg.dtype, device=grid_dev)
 
@@ -273,6 +273,7 @@ def main() -> None:
     learn_prototypes = bool(saved_cfg.get("learn_prototypes", cfg.learn_prototypes))
 
     ensure_cub200(cfg.data_dir)
+    cfg.image_size = image_size  # always evaluate checkpoint at its native training resolution
     n_tr, n_va, n_te = check_no_leakage(cfg)
     class_names = load_cub_class_names(cfg.data_dir)
     test_loader = build_dataloader(cfg, split="test")
@@ -355,7 +356,7 @@ def main() -> None:
         f" Frozen parameters (vision) : {frozen:,}",
         f" Total parameters           : {total_params:,} ({100.0 * trainable / total_params:.2f}% trainable)",
         f" Device                     : {torch.cuda.get_device_name(device) if device.type == 'cuda' else 'cpu'}"
-        f" | batch size {cfg.batch_size}",
+        f" | img {image_size} | batch size {cfg.batch_size}",
         line,
     ])
     report = "\n".join(rows) + "\n"

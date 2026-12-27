@@ -197,6 +197,7 @@ class DualStreamSigLIP2(nn.Module):
             else:
                 out = self.vision_model(pixel_values=pv)
             pooled, patch_grid = _extract_vision_outputs(out, self.selected_layers)
+            del out
         return F.normalize(pooled.float(), dim=-1), patch_grid.detach().to(self.frozen_dtype)
 
     def encode_base(self, pixel_values: torch.Tensor) -> torch.Tensor:

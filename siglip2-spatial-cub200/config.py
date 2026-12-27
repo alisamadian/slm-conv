@@ -15,13 +15,26 @@ class Config:
     data_dir: str = "/content/data/CUB_200_2011"
     drive_save_dir: str = "/content/drive/MyDrive/siglip2_spatial_cub200"
 
+    # Data split: CUB only ships train/test, so validation is carved out of the official
+    # train set (stratified per class). split_seed is independent of `seed` so every run
+    # (any training seed) uses the exact same validation images.
+    val_fraction: float = 0.1  # ~3 images per class -> 600 val / 5,394 train
+    split_seed: int = 0
+
+    # Spatial Branch B (CoordConv + CBAM over the frozen 24x24 SigLIP 2 patch grid)
+    branch_width: int = 256
+    token_dropout: float = 0.15
+    branch_dropout: float = 0.4
+    learn_prototypes: bool = False  # optional zero-init residual on text prototypes for ablations
+
     # Optimisation
     batch_size: int = 32
-    grad_accum_steps: int = 1  # effective batch size 32 (same as 16 x 2; better BatchNorm statistics)
+    grad_accum_steps: int = 1  # effective batch size 32
     epochs: int = 20
     lr_branch: float = 3e-4
-    lr_alpha: float = 1e-2
-    weight_decay: float = 1e-2
+    lr_alpha: float = 2e-3  # smooth residual growth for alpha and logit_scale
+    lr_proto: float = 1e-4  # used only when learn_prototypes=True
+    weight_decay: float = 5e-2
     label_smoothing: float = 0.1
 
     # System
@@ -29,7 +42,10 @@ class Config:
     seed: int = 42
 
 
-# File names inside ``Config.drive_save_dir``.
+# Checkpoint format version & file names inside ``Config.drive_save_dir``.
+ARCH_VERSION = "patch_pyramid_v2"
 CHECKPOINT_LATEST = "checkpoint_latest.pt"
 BEST_MODEL = "best_model.pt"
+LAST_MODEL = "last_model.pt"
 METRICS_CSV = "metrics.csv"
+EVAL_SUMMARY = "eval_summary.txt"

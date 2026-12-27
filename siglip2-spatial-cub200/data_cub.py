@@ -120,7 +120,7 @@ def load_cub_class_names(data_dir: str) -> List[str]:
 def build_transforms(image_size: int = 384, train: bool = True) -> transforms.Compose:
     if train:
         return transforms.Compose([
-            transforms.RandomResizedCrop(image_size, scale=(0.75, 1.0)),
+            transforms.RandomResizedCrop(image_size, scale=(0.6, 1.0)),
             transforms.RandomHorizontalFlip(0.5),
             transforms.ToTensor(),
             transforms.Normalize(SIGLIP_MEAN, SIGLIP_STD),
@@ -132,30 +132,67 @@ def build_transforms(image_size: int = 384, train: bool = True) -> transforms.Co
     ])
 
 
-class CUB200Dataset(Dataset):
-    """Official CUB-200-2011 split: 5,994 train / 5,794 test images, labels 0..199."""
+def _official_split(data_dir: str) -> Tuple[List[Tuple[int, str, int]], List[Tuple[int, str, int]]]:
+    """Return official (train, test) lists of ``(image_id, path, label)``; labels 0..199."""
+    images = dict(_read_pairs(os.path.join(data_dir, "images.txt")))
+    labels = {i: int(v) - 1 for i, v in _read_pairs(os.path.join(data_dir, "image_class_labels.txt"))}
+    is_train = {i: int(v) for i, v in _read_pairs(os.path.join(data_dir, "train_test_split.txt"))}
 
-    def __init__(self, data_dir: str, train: bool = True, transform: Optional[transforms.Compose] = None):
+    train, test = [], []
+    for i in sorted(images):
+        item = (i, os.path.join(data_dir, "images", images[i]), labels[i])
+        (train if is_train[i] == 1 else test).append(item)
+
+    if len(train) != CUB_NUM_TRAIN or len(test) != CUB_NUM_TEST:
+        raise ValueError(f"Expected {CUB_NUM_TRAIN}/{CUB_NUM_TEST} train/test images, "
+                         f"found {len(train)}/{len(test)}")
+    if not all(0 <= y < CUB_NUM_CLASSES for _, _, y in train + test):
+        raise ValueError("Labels outside 0..199 found")
+    return train, test
+
+
+def _stratified_val_ids(train: List[Tuple[int, str, int]], val_fraction: float, split_seed: int) -> set:
+    """Pick ``round(val_fraction * n_c)`` (>= 1) image ids per class with a fixed seed."""
+    rng = np.random.RandomState(split_seed)
+    by_class = {}
+    for image_id, _, label in train:
+        by_class.setdefault(label, []).append(image_id)
+    val_ids = set()
+    for label in sorted(by_class):
+        ids = sorted(by_class[label])
+        k = max(1, int(round(val_fraction * len(ids))))
+        val_ids.update(rng.choice(ids, size=k, replace=False).tolist())
+    return val_ids
+
+
+class CUB200Dataset(Dataset):
+    """CUB-200-2011 with the official test split and a held-out validation split.
+
+    ``split``:
+      * ``"train"`` - official train images minus the validation images
+      * ``"val"``   - ``val_fraction`` of each class's official train images (fixed ``split_seed``)
+      * ``"test"``  - the 5,794 official test images (never used for training or model selection)
+    """
+
+    def __init__(self, data_dir: str, split: str = "train", transform: Optional[transforms.Compose] = None,
+                 val_fraction: float = 0.1, split_seed: int = 0):
+        if split not in ("train", "val", "test"):
+            raise ValueError(f"split must be 'train', 'val' or 'test', got {split!r}")
         self.data_dir = data_dir
-        self.train = train
+        self.split = split
         self.transform = transform
 
-        images = dict(_read_pairs(os.path.join(data_dir, "images.txt")))
-        labels = {i: int(v) - 1 for i, v in _read_pairs(os.path.join(data_dir, "image_class_labels.txt"))}
-        split = {i: int(v) for i, v in _read_pairs(os.path.join(data_dir, "train_test_split.txt"))}
+        train, test = _official_split(data_dir)
+        if split == "test":
+            items = test
+        else:
+            val_ids = _stratified_val_ids(train, val_fraction, split_seed) if val_fraction > 0 else set()
+            items = [t for t in train if (t[0] in val_ids) == (split == "val")]
+            if split == "val" and not items:
+                raise ValueError("Validation split is empty; set val_fraction > 0")
 
-        want = 1 if train else 0
-        self.samples: List[Tuple[str, int]] = [
-            (os.path.join(data_dir, "images", images[i]), labels[i])
-            for i in sorted(images)
-            if split[i] == want
-        ]
-
-        expected = CUB_NUM_TRAIN if train else CUB_NUM_TEST
-        if len(self.samples) != expected:
-            raise ValueError(f"Expected {expected} {'train' if train else 'test'} images, found {len(self.samples)}")
-        if not all(0 <= y < CUB_NUM_CLASSES for _, y in self.samples):
-            raise ValueError("Labels outside 0..199 found")
+        self.image_ids: List[int] = [i for i, _, _ in items]
+        self.samples: List[Tuple[str, int]] = [(p, y) for _, p, y in items]
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -178,18 +215,24 @@ def _seed_worker(worker_id: int) -> None:
     random.seed(worker_seed)
 
 
-def build_dataloaders(cfg, generator: Optional[torch.Generator] = None, train: bool = True):
-    """Return ``(train_loader, test_loader)``; ``train_loader`` is None when ``train=False``."""
-    test_ds = CUB200Dataset(cfg.data_dir, train=False, transform=build_transforms(cfg.image_size, train=False))
-    test_loader = DataLoader(
-        test_ds, batch_size=cfg.batch_size, shuffle=False, num_workers=cfg.num_workers,
-        pin_memory=True, worker_init_fn=_seed_worker,
+def build_dataloader(cfg, split: str, generator: Optional[torch.Generator] = None) -> DataLoader:
+    """Train loader is shuffled + augmented; val/test loaders are ordered + deterministic."""
+    is_train = split == "train"
+    ds = CUB200Dataset(cfg.data_dir, split=split, transform=build_transforms(cfg.image_size, train=is_train),
+                       val_fraction=cfg.val_fraction, split_seed=cfg.split_seed)
+    return DataLoader(
+        ds, batch_size=cfg.batch_size, shuffle=is_train, num_workers=cfg.num_workers, pin_memory=True,
+        worker_init_fn=_seed_worker, generator=generator if is_train else None,
     )
-    train_loader = None
-    if train:
-        train_ds = CUB200Dataset(cfg.data_dir, train=True, transform=build_transforms(cfg.image_size, train=True))
-        train_loader = DataLoader(
-            train_ds, batch_size=cfg.batch_size, shuffle=True, num_workers=cfg.num_workers,
-            pin_memory=True, worker_init_fn=_seed_worker, generator=generator,
-        )
-    return train_loader, test_loader
+
+
+def check_no_leakage(cfg) -> Tuple[int, int, int]:
+    """Assert train / val / test are pairwise disjoint and train + val == official train."""
+    ids = {s: set(CUB200Dataset(cfg.data_dir, split=s, val_fraction=cfg.val_fraction,
+                                split_seed=cfg.split_seed).image_ids) for s in ("train", "val", "test")}
+    assert not ids["train"] & ids["val"], "train/val overlap"
+    assert not ids["train"] & ids["test"], "train/test overlap"
+    assert not ids["val"] & ids["test"], "val/test overlap"
+    assert len(ids["train"]) + len(ids["val"]) == CUB_NUM_TRAIN, "train + val != official train"
+    assert len(ids["test"]) == CUB_NUM_TEST, "test != official test"
+    return len(ids["train"]), len(ids["val"]), len(ids["test"])

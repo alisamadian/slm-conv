@@ -99,33 +99,42 @@ class CoordConvBlock(nn.Module):
 
 
 class SpatialPyramidBranch(nn.Module):
-    """(B, 3, 384, 384) -> L2-normalised (B, embed_dim) FP32 embedding."""
+    """Multi-scale CoordConv + CBAM spatial adapter over frozen ViT patch grids.
 
-    def __init__(self, embed_dim: int = 1152):
+    Input : ``(B, in_dim, H, W)`` patch token map (``(B, 1152, 24, 24)`` for SigLIP 2 @ 384).
+    Output: L2-normalised ``(B, embed_dim)`` FP32 embedding.
+    """
+
+    def __init__(self, in_dim: int = 1152, embed_dim: int = 1152, width: int = 256,
+                 token_dropout: float = 0.15, head_dropout: float = 0.4):
         super().__init__()
-        # Stage 1 stem: (B, 64, 96, 96)
+        self.token_drop = nn.Dropout2d(token_dropout) if token_dropout > 0 else nn.Identity()
+        # Stem: compress patch tokens -> width with explicit (x, y, r) coordinates at full 24x24 grid.
         self.stem = nn.Sequential(
-            CoordConv2d(3, 64, 7, stride=2, padding=3),
-            nn.BatchNorm2d(64),
+            CoordConv2d(in_dim, width, kernel_size=1, stride=1, padding=0),
+            nn.BatchNorm2d(width),
             nn.GELU(),
-            CBAM(64),
-            nn.MaxPool2d(3, stride=2, padding=1),
+            CBAM(width),
         )
-        self.stage2 = CoordConvBlock(64, 128, stride=2)   # (B, 128, 48, 48)
-        self.stage3 = CoordConvBlock(128, 256, stride=2)  # (B, 256, 24, 24)
-        self.stage4 = CoordConvBlock(256, 512, stride=2)  # (B, 512, 12, 12)
+        # Scale 1 (24x24): fine local bird parts (bill, eye-ring, throat, wing bars).
+        self.stage1 = CoordConvBlock(width, width, stride=1)
+        # Scale 2 (12x12): mid-scale part geometry & plumage layout.
+        self.stage2 = CoordConvBlock(width, width, stride=2)
 
         self.avg_pool = nn.AdaptiveAvgPool2d(1)
         self.max_pool = nn.AdaptiveMaxPool2d(1)
-        self.norm = nn.LayerNorm(1024)
-        self.dropout = nn.Dropout(0.2)
-        self.proj = nn.Linear(1024, embed_dim)
+        feat_dim = width * 4  # concatenated (avg + max) from 24x24 and 12x12 scales
+        self.norm = nn.LayerNorm(feat_dim)
+        self.dropout = nn.Dropout(head_dropout)
+        self.proj = nn.Linear(feat_dim, embed_dim)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.stem(x)
-        x = self.stage2(x)
-        x = self.stage3(x)
-        x = self.stage4(x)
-        x = torch.cat((self.avg_pool(x), self.max_pool(x)), dim=1).flatten(1)  # (B, 1024)
-        x = self.proj(self.dropout(self.norm(x)))
-        return F.normalize(x.float(), dim=-1)
+    def _pool(self, feat: torch.Tensor) -> torch.Tensor:
+        return torch.cat((self.avg_pool(feat), self.max_pool(feat)), dim=1).flatten(1)
+
+    def forward(self, patch_grid: torch.Tensor) -> torch.Tensor:
+        x = self.stem(self.token_drop(patch_grid))
+        f1 = self.stage1(x)
+        f2 = self.stage2(f1)
+        pyramid = torch.cat((self._pool(f1), self._pool(f2)), dim=1)
+        out = self.proj(self.dropout(self.norm(pyramid)))
+        return F.normalize(out.float(), dim=-1)

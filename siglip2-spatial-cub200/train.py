@@ -7,6 +7,7 @@ import random
 import sys
 import time
 from dataclasses import asdict
+from typing import Tuple
 
 import numpy as np
 import torch
@@ -29,8 +30,17 @@ from model import DualStreamSigLIP2
 METRIC_FIELDS = [
     "epoch", "train_loss", "train_acc",
     "val_loss", "val_top1", "val_top5",
-    "alpha", "scale", "lr_branch", "lr_alpha", "epoch_time_s",
+    "alpha", "scale", "lr_branch", "lr_alpha", "epoch_time_s", "layer_weights",
 ]
+
+STRUCTURAL_KEYS = (
+    "model_id",
+    "branch_width",
+    "multilayer_fusion",
+    "learn_prototypes",
+    "val_fraction",
+    "split_seed",
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -58,8 +68,22 @@ def load_checkpoint(path: str):
     return torch.load(path, map_location="cpu", weights_only=False)
 
 
-def archive_legacy_v1_if_needed(drive_save_dir: str) -> None:
-    """Archive any pre-v2 (pixel-branch) checkpoints so v2 starts cleanly without crashing."""
+def is_checkpoint_compatible(meta: dict, cfg: Config) -> Tuple[bool, str]:
+    """Return ``(compatible, reason)`` checking arch_version and structural config switches."""
+    ckpt_ver = meta.get("arch_version")
+    if ckpt_ver != ARCH_VERSION:
+        return False, f"arch_version={ckpt_ver!r} -> {ARCH_VERSION!r}"
+    saved_cfg = meta.get("config", {})
+    for key in STRUCTURAL_KEYS:
+        old_val = saved_cfg.get(key)
+        new_val = getattr(cfg, key)
+        if old_val != new_val:
+            return False, f"{key}={old_val!r} -> {new_val!r}"
+    return True, "compatible"
+
+
+def archive_incompatible_run_if_needed(drive_save_dir: str, cfg: Config) -> None:
+    """Safely archive incompatible checkpoints (older arch or changed toggles) before starting fresh."""
     probe = os.path.join(drive_save_dir, CHECKPOINT_LATEST)
     if not os.path.isfile(probe):
         probe = os.path.join(drive_save_dir, BEST_MODEL)
@@ -67,15 +91,14 @@ def archive_legacy_v1_if_needed(drive_save_dir: str) -> None:
         return
 
     meta = load_checkpoint(probe)
-    if meta.get("arch_version") == ARCH_VERSION:
+    ok, reason = is_checkpoint_compatible(meta, cfg)
+    if ok:
         return
 
-    base = os.path.join(drive_save_dir, "legacy_pixel_v1")
-    archive_dir = base
-    suffix = 2
-    while os.path.exists(archive_dir):
-        archive_dir = f"{base}_{suffix}"
-        suffix += 1
+    k = 1
+    while os.path.exists(os.path.join(drive_save_dir, f"archived_run_{k}")):
+        k += 1
+    archive_dir = os.path.join(drive_save_dir, f"archived_run_{k}")
     os.makedirs(archive_dir, exist_ok=True)
 
     moved = []
@@ -86,8 +109,8 @@ def archive_legacy_v1_if_needed(drive_save_dir: str) -> None:
             moved.append(fname)
 
     print("=" * 68)
-    print(f" [migrated] Legacy checkpoint (arch_version={meta.get('arch_version')!r}) detected.")
-    print(f" Archived {moved} -> {archive_dir}")
+    print(f" [archived] Existing run differs ({reason}).")
+    print(f" Moved {moved} -> {archive_dir}")
     print(f" Starting a clean {ARCH_VERSION} run.")
     print("=" * 68)
 
@@ -126,6 +149,11 @@ def fmt(x: float, nd: int = 4) -> str:
     return "" if x is None or x != x else f"{x:.{nd}f}"
 
 
+def fmt_layers(model: DualStreamSigLIP2) -> str:
+    lw = model.layer_weights()
+    return "|".join(f"{w:.4f}" for w in lw) if lw is not None else ""
+
+
 def _model_payload(epoch: int, model: DualStreamSigLIP2, class_names, val_res: dict, cfg: Config) -> dict:
     return {
         "arch_version": ARCH_VERSION,
@@ -152,7 +180,7 @@ def main() -> None:
         print("[warn] CUDA not available - running on CPU (very slow, FP32).")
 
     os.makedirs(cfg.drive_save_dir, exist_ok=True)
-    archive_legacy_v1_if_needed(cfg.drive_save_dir)
+    archive_incompatible_run_if_needed(cfg.drive_save_dir, cfg)
 
     latest_path = os.path.join(cfg.drive_save_dir, CHECKPOINT_LATEST)
     best_path = os.path.join(cfg.drive_save_dir, BEST_MODEL)
@@ -167,7 +195,8 @@ def main() -> None:
         start_epoch = int(ckpt["epoch"]) + 1
         print("=" * 68)
         print(f" RESUMING from {latest_path} ({ARCH_VERSION})")
-        print(f" last completed epoch: {ckpt['epoch']} | best val Top-1: {ckpt['best_val_top1']:.2f}%")
+        print(f" last completed epoch: {ckpt['epoch']} | "
+              f"best val_loss: {ckpt['best_val_loss']:.4f} (val Top-1: {ckpt['best_val_top1']:.2f}%)")
         print("=" * 68)
         if start_epoch > cfg.epochs:
             print(f"[done] Training already finished ({ckpt['epoch']}/{cfg.epochs} epochs). "
@@ -189,17 +218,19 @@ def main() -> None:
     model = DualStreamSigLIP2(
         cfg.model_id, class_names, embed_dim=cfg.embed_dim, device=str(device),
         branch_width=cfg.branch_width, token_dropout=cfg.token_dropout,
-        branch_dropout=cfg.branch_dropout, learn_prototypes=cfg.learn_prototypes,
+        branch_dropout=cfg.branch_dropout, multilayer_fusion=cfg.multilayer_fusion,
+        learn_prototypes=cfg.learn_prototypes,
     )
     trainable_params = model.trainable_parameters()
     n_train = sum(p.numel() for p in trainable_params)
     n_frozen = sum(p.numel() for p in model.vision_model.parameters())
     print(f"[model] {ARCH_VERSION} | trainable={n_train:,} frozen={n_frozen:,} "
-          f"({100.0 * n_train / (n_train + n_frozen):.2f}% trainable) | learn_prototypes={cfg.learn_prototypes}")
+          f"({100.0 * n_train / (n_train + n_frozen):.2f}% trainable) | "
+          f"layers={model.selected_layers} | learn_prototypes={cfg.learn_prototypes}")
 
     param_groups = [
-        {"params": list(model.spatial_branch.parameters()), "lr": cfg.lr_branch, "weight_decay": cfg.weight_decay},
-        {"params": [model.alpha, model.log_scale], "lr": cfg.lr_alpha, "weight_decay": 0.0},
+        {"params": model.branch_parameters(), "lr": cfg.lr_branch, "weight_decay": cfg.weight_decay},
+        {"params": model.gate_parameters(), "lr": cfg.lr_alpha, "weight_decay": 0.0},
     ]
     if model.proto_delta is not None:
         param_groups.append({"params": [model.proto_delta], "lr": cfg.lr_proto, "weight_decay": cfg.weight_decay})
@@ -208,7 +239,7 @@ def main() -> None:
     criterion = nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing)
     scaler = torch.amp.GradScaler("cuda", enabled=use_cuda)
 
-    # ---- Frozen validation feature cache (600 images -> ~25s once, <0.2s per epoch) ----
+    # ---- Frozen validation feature cache (600 images -> ~30s once, <0.3s per epoch) ----
     t_cache = time.time()
     val_cache = compute_vision_cache(model, val_loader, device, desc="Caching frozen val features")
     grid_dev = val_cache[1].device.type
@@ -234,8 +265,8 @@ def main() -> None:
             best_meta = load_checkpoint(best_path)
             b_top1 = float(best_meta.get("val_top1", -1.0))
             b_loss = float(best_meta.get("val_loss", float("inf")))
-            if b_top1 > best_val_top1 or (b_top1 == best_val_top1 and b_loss < best_val_loss):
-                best_val_top1, best_val_loss = b_top1, b_loss
+            if b_loss < best_val_loss or (b_loss == best_val_loss and b_top1 > best_val_top1):
+                best_val_loss, best_val_top1 = b_loss, b_top1
         truncate_metrics(metrics_path, last_epoch=int(ckpt["epoch"]))
         del ckpt
         print(f"[resume] continuing at epoch {start_epoch}/{cfg.epochs} | "
@@ -254,7 +285,7 @@ def main() -> None:
             "epoch": 0, "train_loss": "", "train_acc": "", "val_loss": fmt(base["loss"]),
             "val_top1": fmt(base["top1"]), "val_top5": fmt(base["top5"]), "alpha": fmt(0.0),
             "scale": fmt(model.logit_scale().item()), "lr_branch": "", "lr_alpha": "",
-            "epoch_time_s": fmt(time.time() - t0, 1),
+            "epoch_time_s": fmt(time.time() - t0, 1), "layer_weights": fmt_layers(model),
         })
 
     # ---- Training loop ----
@@ -308,20 +339,22 @@ def main() -> None:
         epoch_time = time.time() - t0
         alpha_v = model.alpha.item()
         scale_v = model.logit_scale().item()
+        lw = model.layer_weights()
+        lw_note = f" w={[round(w, 3) for w in lw]}" if lw is not None else ""
         peak = f" | peak VRAM {torch.cuda.max_memory_allocated(device) / 2**30:.2f} GB" if use_cuda else ""
         print(f"[epoch {epoch}/{cfg.epochs}] train_loss={train_loss:.4f} train_acc={train_acc:.2f}% | "
               f"val_loss={val_res['loss']:.4f} val_top1={val_res['top1']:.2f}% val_top5={val_res['top5']:.2f}% | "
-              f"alpha={alpha_v:.4f} scale={scale_v:.2f} | {epoch_time:.0f}s{peak}")
+              f"alpha={alpha_v:.4f} scale={scale_v:.2f}{lw_note} | {epoch_time:.0f}s{peak}")
 
-        # 1) best model selected strictly on validation split (trainable state + text prototypes only)
-        improved = (val_res["top1"] > best_val_top1) or (
-            val_res["top1"] == best_val_top1 and val_res["loss"] < best_val_loss
+        # 1) best model selected strictly on lowest validation loss (tie-break: higher val Top-1)
+        improved = (val_res["loss"] < best_val_loss) or (
+            val_res["loss"] == best_val_loss and val_res["top1"] > best_val_top1
         )
         if improved:
-            best_val_top1 = val_res["top1"]
             best_val_loss = val_res["loss"]
+            best_val_top1 = val_res["top1"]
             atomic_save(_model_payload(epoch, model, class_names, val_res, cfg), best_path)
-            print(f"[best] new best val Top-1 {best_val_top1:.2f}% -> {best_path}")
+            print(f"[best] new lowest val_loss {best_val_loss:.4f} (val Top-1 {best_val_top1:.2f}%) -> {best_path}")
 
         # 2) final-epoch model snapshot (so evaluate.py reports both best-val and final-epoch test accuracy)
         if epoch == cfg.epochs:
@@ -333,6 +366,7 @@ def main() -> None:
             "val_loss": fmt(val_res["loss"]), "val_top1": fmt(val_res["top1"]), "val_top5": fmt(val_res["top5"]),
             "alpha": fmt(alpha_v), "scale": fmt(scale_v), "lr_branch": f"{lr_branch:.3e}",
             "lr_alpha": f"{lr_alpha:.3e}", "epoch_time_s": fmt(epoch_time, 1),
+            "layer_weights": fmt_layers(model),
         })
 
         # 4) resumable training checkpoint (never includes frozen SigLIP 2 weights)
@@ -348,7 +382,7 @@ def main() -> None:
             "config": asdict(cfg),
         }, latest_path)
 
-    print(f"[done] Training complete. Best val Top-1 = {best_val_top1:.2f}%. "
+    print(f"[done] Training complete. Best val_loss = {best_val_loss:.4f} (val Top-1 = {best_val_top1:.2f}%). "
           f"Run evaluate.py for the official 5,794-image test benchmark.")
 
 

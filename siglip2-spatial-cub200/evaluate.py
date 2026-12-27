@@ -14,7 +14,7 @@ from config import ARCH_VERSION, BEST_MODEL, EVAL_SUMMARY, LAST_MODEL, Config
 from data_cub import build_dataloader, check_no_leakage, ensure_cub200, load_cub_class_names
 from modules import SpatialPyramidBranch
 
-# (v_base (N, D) FP32 on device, patch_grids (N, C, H, W) FP16/FP32 on GPU or CPU, labels (N,) on device)
+# (v_base (N, D) FP32 on device, patch_grids (N, [K,] C, H, W) on GPU or CPU, labels (N,) on device)
 VisionCache = Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
 
 
@@ -23,29 +23,40 @@ def compute_vision_cache(model, loader, device: torch.device,
                          desc: str = "Caching frozen vision features") -> VisionCache:
     """Run frozen SigLIP 2 once over a *non-shuffled, deterministic* loader (e.g. val split).
 
-    Stores both ``v_base`` and the 2D ``patch_grid`` so per-epoch validation skips Branch A
-    and disk I/O completely without changing any numerical output.
+    Pre-allocates storage directly on the target device (GPU if < 30% of free VRAM, else CPU)
+    to avoid a ``torch.cat`` double-memory spike when caching multi-layer patch grids.
     """
     model.eval()
-    v_bases, grids, labels = [], [], []
+    n_total = len(loader.dataset)
+    v_base_all = None
+    grid_all = None
+    labels_all = None
+    offset = 0
+
     for images, y in tqdm(loader, desc=desc, leave=False):
         vb, pg = model.encode_vision(images.to(device, non_blocking=True))
-        v_bases.append(vb.cpu())
-        grids.append(pg.cpu())
-        labels.append(y.cpu())
+        bs = vb.size(0)
 
-    v_base_all = torch.cat(v_bases).to(device)
-    grid_all = torch.cat(grids)
-    labels_all = torch.cat(labels).to(device)
+        if grid_all is None:
+            v_base_all = torch.empty((n_total, vb.size(1)), dtype=vb.dtype, device=device)
+            labels_all = torch.empty((n_total,), dtype=y.dtype, device=device)
+            grid_dev = torch.device("cpu")
+            if device.type == "cuda":
+                free_bytes, _ = torch.cuda.mem_get_info(device)
+                total_grid_bytes = n_total * pg[0].numel() * pg.element_size()
+                if total_grid_bytes < 0.30 * free_bytes:
+                    grid_dev = device
+            grid_all = torch.empty((n_total, *pg.shape[1:]), dtype=pg.dtype, device=grid_dev)
 
-    # Keep patch grids in VRAM only when they comfortably fit (< 25% of free VRAM).
-    if device.type == "cuda":
-        free_bytes, _ = torch.cuda.mem_get_info(device)
-        grid_bytes = grid_all.numel() * grid_all.element_size()
-        if grid_bytes < 0.25 * free_bytes:
-            grid_all = grid_all.to(device)
+        end = offset + bs
+        v_base_all[offset:end].copy_(vb, non_blocking=True)
+        grid_all[offset:end].copy_(pg, non_blocking=True)
+        labels_all[offset:end].copy_(y.to(device, non_blocking=True), non_blocking=True)
+        offset = end
 
-    return v_base_all, grid_all, labels_all
+    if grid_all is None:
+        raise RuntimeError("compute_vision_cache received an empty loader")
+    return v_base_all[:offset], grid_all[:offset], labels_all[:offset]
 
 
 @torch.no_grad()
@@ -129,6 +140,7 @@ def _benchmark_test_set(model, last_ckpt: Optional[dict], test_loader, device: t
         last_branch = SpatialPyramidBranch(
             in_dim=model.vision_dim, embed_dim=model.embed_dim, width=branch_width,
             token_dropout=token_dropout, head_dropout=branch_dropout,
+            num_layers=model.num_fusion_layers,
         ).to(device)
         last_state = last_ckpt["model"]
         last_branch.load_state_dict(last_state["spatial_branch"])
@@ -247,7 +259,7 @@ def main() -> None:
     if ckpt.get("arch_version") != ARCH_VERSION:
         raise RuntimeError(
             f"{best_path} has arch_version={ckpt.get('arch_version')!r}, expected {ARCH_VERSION!r}. "
-            f"Run train.py to archive the legacy checkpoint and train a v2 model."
+            f"Run train.py to archive the older checkpoint and train a {ARCH_VERSION} model."
         )
 
     saved_cfg = ckpt.get("config", {})
@@ -257,6 +269,7 @@ def main() -> None:
     branch_width = int(saved_cfg.get("branch_width", cfg.branch_width))
     token_dropout = float(saved_cfg.get("token_dropout", cfg.token_dropout))
     branch_dropout = float(saved_cfg.get("branch_dropout", cfg.branch_dropout))
+    multilayer_fusion = bool(saved_cfg.get("multilayer_fusion", False))
     learn_prototypes = bool(saved_cfg.get("learn_prototypes", cfg.learn_prototypes))
 
     ensure_cub200(cfg.data_dir)
@@ -268,7 +281,8 @@ def main() -> None:
         model_id, class_names, embed_dim=embed_dim, device=str(device),
         precomputed_prototypes=ckpt["text_prototypes"],
         branch_width=branch_width, token_dropout=token_dropout,
-        branch_dropout=branch_dropout, learn_prototypes=learn_prototypes,
+        branch_dropout=branch_dropout, multilayer_fusion=multilayer_fusion,
+        learn_prototypes=learn_prototypes,
     )
     model.load_trainable_state_dict(ckpt["model"])
     model.eval()
@@ -277,7 +291,8 @@ def main() -> None:
     last_path = os.path.join(cfg.drive_save_dir, LAST_MODEL)
     if os.path.isfile(last_path):
         cand = torch.load(last_path, map_location="cpu", weights_only=False)
-        if cand.get("arch_version") == ARCH_VERSION:
+        if (cand.get("arch_version") == ARCH_VERSION
+                and bool(cand.get("config", {}).get("multilayer_fusion", False)) == multilayer_fusion):
             last_ckpt = cand
 
     results = _benchmark_test_set(
@@ -290,8 +305,21 @@ def main() -> None:
     trainable = sum(p.numel() for p in model.trainable_parameters())
     frozen = sum(p.numel() for p in model.vision_model.parameters())
     total_params = trainable + frozen
+    val_loss = ckpt.get("val_loss")
     val_top1 = ckpt.get("val_top1")
-    val_note = f" (val Top-1 {val_top1:.2f}%)" if val_top1 is not None else ""
+    val_parts = []
+    if val_loss is not None:
+        val_parts.append(f"val_loss {val_loss:.4f}")
+    if val_top1 is not None:
+        val_parts.append(f"val Top-1 {val_top1:.2f}%")
+    val_note = f" ({', '.join(val_parts)})" if val_parts else ""
+
+    lw = model.layer_weights()
+    if lw is not None:
+        w_str = "[" + ", ".join(f"{w:.3f}" for w in lw) + "]"
+        fusion_line = f" Multi-layer patch fusion   : layers {model.selected_layers} | weights {w_str}"
+    else:
+        fusion_line = f" Multi-layer patch fusion   : False (final layer {model.selected_layers[0]} only)"
 
     line = "=" * 68
     rows = [
@@ -321,6 +349,7 @@ def main() -> None:
     rows.extend([
         f" Learned alpha (best ckpt)  : {model.alpha.item():.4f}",
         f" Learned logit scale        : {model.logit_scale().item():.3f}",
+        fusion_line,
         f" Learnable prototypes       : {learn_prototypes}",
         f" Trainable parameters       : {trainable:,}",
         f" Frozen parameters (vision) : {frozen:,}",

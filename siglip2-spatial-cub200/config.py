@@ -25,7 +25,8 @@ class Config:
     branch_width: int = 256
     token_dropout: float = 0.15
     branch_dropout: float = 0.4
-    learn_prototypes: bool = True  # optional zero-init residual on text prototypes for ablations
+    multilayer_fusion: bool = True   # fuse 3 ViT depths (e.g. layers 18, 23, 27) via learned softmax weights
+    learn_prototypes: bool = False   # optional zero-init residual on text prototypes for ablations
 
     # Optimisation
     batch_size: int = 32
@@ -43,7 +44,7 @@ class Config:
 
 
 # Checkpoint format version & file names inside ``Config.drive_save_dir``.
-ARCH_VERSION = "patch_pyramid_v2"
+ARCH_VERSION = "patch_pyramid_v3"
 CHECKPOINT_LATEST = "checkpoint_latest.pt"
 BEST_MODEL = "best_model.pt"
 LAST_MODEL = "last_model.pt"

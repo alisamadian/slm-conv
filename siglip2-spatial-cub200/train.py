@@ -243,8 +243,9 @@ def main() -> None:
     t_cache = time.time()
     val_cache = compute_vision_cache(model, val_loader, device, desc="Caching frozen val features")
     grid_dev = val_cache[1].device.type
+    grid_gib = val_cache[1].numel() * val_cache[1].element_size() / (1024 ** 3)
     print(f"[cache] frozen SigLIP 2 val features v_base={tuple(val_cache[0].shape)} "
-          f"patches={tuple(val_cache[1].shape)} ({grid_dev}) cached in {time.time() - t_cache:.1f}s")
+          f"patches={tuple(val_cache[1].shape)} ({grid_gib:.2f} GiB on {grid_dev}) cached in {time.time() - t_cache:.1f}s")
 
     # ---- Resume or fresh start ----
     if ckpt is not None:

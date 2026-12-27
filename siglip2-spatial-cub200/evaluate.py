@@ -23,8 +23,8 @@ def compute_vision_cache(model, loader, device: torch.device,
                          desc: str = "Caching frozen vision features") -> VisionCache:
     """Run frozen SigLIP 2 once over a *non-shuffled, deterministic* loader (e.g. val split).
 
-    Pre-allocates storage directly on the target device (GPU if < 30% of free VRAM, else CPU)
-    to avoid a ``torch.cat`` double-memory spike when caching multi-layer patch grids.
+    Pre-allocates storage directly on the target device (GPU whenever >= 4.0 GiB of free VRAM
+    headroom remains after caching, else CPU) to avoid a ``torch.cat`` double-memory spike.
     """
     model.eval()
     n_total = len(loader.dataset)
@@ -44,7 +44,7 @@ def compute_vision_cache(model, loader, device: torch.device,
             if device.type == "cuda":
                 free_bytes, _ = torch.cuda.mem_get_info(device)
                 total_grid_bytes = n_total * pg[0].numel() * pg.element_size()
-                if total_grid_bytes < 0.30 * free_bytes:
+                if free_bytes - total_grid_bytes >= 4 * (1024 ** 3):
                     grid_dev = device
             grid_all = torch.empty((n_total, *pg.shape[1:]), dtype=pg.dtype, device=grid_dev)
 

@@ -25,7 +25,7 @@ class Config:
     branch_width: int = 256
     token_dropout: float = 0.15
     branch_dropout: float = 0.4
-    multilayer_fusion: bool = True   # fuse 3 ViT depths (e.g. layers 18, 23, 27) via learned softmax weights
+    multilayer_fusion: bool = False   # fuse 3 ViT depths (e.g. layers 18, 23, 27) via learned softmax weights
     learn_prototypes: bool = False   # optional zero-init residual on text prototypes for ablations
 
     # Optimisation

@@ -117,7 +117,9 @@ class DualStreamSigLIP2(nn.Module):
 
         # transformers >= 4.56 renamed `torch_dtype` -> `dtype`; older versions silently ignore `dtype`.
         dtype_kw = "dtype" if version.parse(transformers.__version__) >= version.parse("4.56.0") else "torch_dtype"
-        full_model = AutoModel.from_pretrained(model_id, **{dtype_kw: self.frozen_dtype})
+        full_model = AutoModel.from_pretrained(
+            model_id, low_cpu_mem_usage=True, **{dtype_kw: self.frozen_dtype}
+        )
         full_model.eval()
 
         if precomputed_prototypes is None:
@@ -195,7 +197,7 @@ class DualStreamSigLIP2(nn.Module):
             else:
                 out = self.vision_model(pixel_values=pv)
             pooled, patch_grid = _extract_vision_outputs(out, self.selected_layers)
-        return F.normalize(pooled.float(), dim=-1), patch_grid.detach()
+        return F.normalize(pooled.float(), dim=-1), patch_grid.detach().to(self.frozen_dtype)
 
     def encode_base(self, pixel_values: torch.Tensor) -> torch.Tensor:
         return self.encode_vision(pixel_values)[0]

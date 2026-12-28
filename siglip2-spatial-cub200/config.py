@@ -40,8 +40,8 @@ def dataset_display_name(dataset: str) -> str:
 
 @dataclass
 class Config:
-    # Active benchmark: "aircraft" | "cub200" | "cars"
-    dataset: str = "aircraft"
+    # Active benchmark: "cars" | "aircraft" | "cub200"
+    dataset: str = "cars"
 
     # Frozen Branch A (SigLIP 2)
     model_id: str = "google/siglip2-so400m-patch16-512"

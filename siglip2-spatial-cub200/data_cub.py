@@ -1,5 +1,6 @@
 """Download, parsing, transforms and DataLoaders for the FGVC Big Three (CUB-200, FGVC-Aircraft, Stanford Cars)."""
 
+import gc
 import io
 import json
 import os
@@ -202,6 +203,7 @@ def _unpack_hf_parquet_dataset(
                     n_test += 1
 
             del table, img_col, lbl_col
+            gc.collect()
             if cleanup_shard and os.path.isfile(shard_path):
                 os.remove(shard_path)
     finally:

@@ -1,24 +1,63 @@
-"""Central configuration for the SigLIP 2 Dual-Stream CUB-200-2011 experiment."""
+"""Central configuration for the SigLIP 2 Dual-Stream FGVC Big Three experiments."""
 
 from dataclasses import dataclass
+
+# Official FGVC "Big Three" specifications.
+DATASET_SPECS = {
+    "cub200": {
+        "display_name": "CUB-200-2011",
+        "num_classes": 200,
+        "num_train": 5994,
+        "num_test": 5794,
+        "crop_bottom_px": 0,
+        "data_subdir": "CUB_200_2011",
+        "drive_subdir": "siglip2_spatial_cub200",
+    },
+    "aircraft": {
+        "display_name": "FGVC-Aircraft",
+        "num_classes": 100,
+        "num_train": 6667,  # official train (3,334) + val (3,333) = trainval (6,667)
+        "num_test": 3333,
+        "crop_bottom_px": 20,  # official 20px bottom copyright banner removal (Maji et al. 2013)
+        "data_subdir": "FGVC_Aircraft",
+        "drive_subdir": "siglip2_spatial_aircraft",
+    },
+    "cars": {
+        "display_name": "Stanford Cars",
+        "num_classes": 196,
+        "num_train": 8144,
+        "num_test": 8041,
+        "crop_bottom_px": 0,
+        "data_subdir": "Stanford_Cars",
+        "drive_subdir": "siglip2_spatial_cars",
+    },
+}
+
+
+def dataset_display_name(dataset: str) -> str:
+    return DATASET_SPECS[dataset]["display_name"] if dataset in DATASET_SPECS else dataset
 
 
 @dataclass
 class Config:
+    # Active benchmark: "aircraft" | "cub200" | "cars"
+    dataset: str = "aircraft"
+
     # Frozen Branch A (SigLIP 2)
     model_id: str = "google/siglip2-so400m-patch16-512"
     image_size: int = 512
     embed_dim: int = 1152
-    num_classes: int = 200
+    num_classes: int = 0  # auto-filled from DATASET_SPECS[dataset] when 0
 
-    # Paths
-    data_dir: str = "/content/data/CUB_200_2011"
-    drive_save_dir: str = "/content/drive/MyDrive/siglip2_spatial_cub200"
+    # Paths (auto-derived per dataset when left empty so runs never overwrite each other)
+    data_root: str = "/content/data"
+    drive_root: str = "/content/drive/MyDrive"
+    data_dir: str = ""
+    drive_save_dir: str = ""
 
-    # Data split: CUB only ships train/test, so validation is carved out of the official
-    # train set (stratified per class). split_seed is independent of `seed` so every run
-    # (any training seed) uses the exact same validation images.
-    val_fraction: float = 0.1  # ~3 images per class -> 600 val / 5,394 train
+    # Data split: 10% stratified validation carved out of official train/trainval with a fixed
+    # split_seed independent of `seed`, keeping the official test split 100% untouched.
+    val_fraction: float = 0.1
     split_seed: int = 0
 
     # Spatial Branch B (CoordConv + CBAM over frozen SigLIP 2 patch grid: 24x24 @ 384 / 32x32 @ 512)
@@ -28,12 +67,12 @@ class Config:
     multilayer_fusion: bool = True   # fuse 3 ViT depths (e.g. layers 18, 23, 27) via learned softmax weights
     learn_prototypes: bool = False   # optional zero-init residual on text prototypes for ablations
 
-    # Optimisation
+    # Optimisation (held identical across all datasets for clean cross-dataset comparison)
     batch_size: int = 32
     grad_accum_steps: int = 1  # effective batch size 32
     epochs: int = 25
     lr_branch: float = 3e-4
-    lr_alpha: float = 2e-3  # smooth residual growth for alpha and logit_scale
+    lr_alpha: float = 2e-3  # smooth residual growth for alpha, logit_scale, and layer weights
     lr_proto: float = 1e-4  # used only when learn_prototypes=True
     weight_decay: float = 5e-2
     label_smoothing: float = 0.1
@@ -41,6 +80,17 @@ class Config:
     # System
     num_workers: int = 2
     seed: int = 42
+
+    def __post_init__(self) -> None:
+        if self.dataset not in DATASET_SPECS:
+            raise ValueError(f"Unknown dataset {self.dataset!r}; choose one of {tuple(DATASET_SPECS)}")
+        spec = DATASET_SPECS[self.dataset]
+        if self.num_classes <= 0:
+            self.num_classes = int(spec["num_classes"])
+        if not self.data_dir:
+            self.data_dir = f"{self.data_root}/{spec['data_subdir']}"
+        if not self.drive_save_dir:
+            self.drive_save_dir = f"{self.drive_root}/{spec['drive_subdir']}"
 
 
 # Checkpoint format version & file names inside ``Config.drive_save_dir``.

@@ -13,16 +13,41 @@ from transformers import AutoModel, AutoProcessor
 
 from modules import SpatialPyramidBranch
 
-BIRD_TEMPLATES = (
-    "a photo of a {}, a type of bird.",
-    "a close-up photo of a {} bird.",
-    "a wildlife photograph of a {}.",
-    "a clear photo of a {} perched outdoors.",
-    "a detailed view of a {} showing its feathers and beak.",
-    "an image of a {} in nature.",
-    "a birdwatching photo of a {}.",
-    "a {} bird.",
-)
+PROMPT_TEMPLATES: Dict[str, Tuple[str, ...]] = {
+    "cub200": (
+        "a photo of a {}, a type of bird.",
+        "a close-up photo of a {} bird.",
+        "a wildlife photograph of a {}.",
+        "a clear photo of a {} perched outdoors.",
+        "a detailed view of a {} showing its feathers and beak.",
+        "an image of a {} in nature.",
+        "a birdwatching photo of a {}.",
+        "a {} bird.",
+    ),
+    "aircraft": (
+        "a photo of a {}, a type of aircraft.",
+        "a close-up photo of a {} aircraft.",
+        "an aviation photograph of a {}.",
+        "a clear photo of a {} airplane.",
+        "a detailed view of a {} showing its wings, engines, and tail.",
+        "an image of a {} in flight or on a runway.",
+        "a plane spotting photo of a {}.",
+        "a {} aircraft.",
+    ),
+    "cars": (
+        "a photo of a {}, a type of car.",
+        "a close-up photo of a {} car.",
+        "an automotive photograph of a {}.",
+        "a clear photo of a {} parked outdoors.",
+        "a detailed view of a {} showing its grille, headlights, and body.",
+        "an image of a {} on the road.",
+        "a dealership photo of a {}.",
+        "a {} car.",
+    ),
+}
+
+# Backward-compatible alias.
+BIRD_TEMPLATES = PROMPT_TEMPLATES["cub200"]
 
 ZERO_SHOT_SCALE = 20.0
 
@@ -104,14 +129,17 @@ class DualStreamSigLIP2(nn.Module):
                  device: str = "cuda", precomputed_prototypes: Optional[torch.Tensor] = None,
                  branch_width: int = 256, token_dropout: float = 0.15,
                  branch_dropout: float = 0.4, multilayer_fusion: bool = True,
-                 learn_prototypes: bool = False):
+                 learn_prototypes: bool = False, dataset: str = "cub200"):
         super().__init__()
+        if dataset not in PROMPT_TEMPLATES:
+            raise ValueError(f"Unknown dataset {dataset!r}; expected one of {tuple(PROMPT_TEMPLATES)}")
         self.device = torch.device(device)
         self.use_cuda = self.device.type == "cuda"
         # FP16 on GPU (as designed); FP32 fallback on CPU where FP16 kernels are unsupported/slow.
         self.frozen_dtype = torch.float16 if self.use_cuda else torch.float32
         self.num_classes = len(class_names)
         self.embed_dim = embed_dim
+        self.dataset = dataset
         self.multilayer_fusion = multilayer_fusion
         self.learn_prototypes = learn_prototypes
 
@@ -169,9 +197,10 @@ class DualStreamSigLIP2(nn.Module):
     # ------------------------------------------------------------------ #
     @torch.no_grad()
     def _encode_prototypes(self, full_model, processor, class_names: List[str]) -> torch.Tensor:
+        templates = PROMPT_TEMPLATES[self.dataset]
         prototypes = []
         for name in class_names:
-            texts = [t.format(name).lower() for t in BIRD_TEMPLATES]
+            texts = [t.format(name).lower() for t in templates]
             inputs = processor(text=texts, padding="max_length", max_length=64,
                                truncation=True, return_tensors="pt")
             text_inputs = {k: v.to(self.device) for k, v in inputs.items()

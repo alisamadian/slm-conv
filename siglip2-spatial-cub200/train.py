@@ -22,8 +22,9 @@ from config import (
     LAST_MODEL,
     METRICS_CSV,
     Config,
+    dataset_display_name,
 )
-from data_cub import build_dataloader, check_no_leakage, ensure_cub200, load_cub_class_names
+from data_cub import build_dataloader, check_no_leakage, ensure_dataset, load_class_names
 from evaluate import compute_vision_cache, run_evaluation
 from model import DualStreamSigLIP2
 
@@ -34,6 +35,7 @@ METRIC_FIELDS = [
 ]
 
 STRUCTURAL_KEYS = (
+    "dataset",
     "model_id",
     "image_size",
     "branch_width",
@@ -207,14 +209,14 @@ def main() -> None:
             return
 
     # ---- Data (train + held-out val ONLY; official test is never loaded here) ----
-    ensure_cub200(cfg.data_dir)
+    ensure_dataset(cfg)
     n_tr, n_va, n_te = check_no_leakage(cfg)
-    class_names = load_cub_class_names(cfg.data_dir)
+    class_names = load_class_names(cfg.data_dir, dataset=cfg.dataset)
     generator = torch.Generator()
     generator.manual_seed(cfg.seed)
     train_loader = build_dataloader(cfg, split="train", generator=generator)
     val_loader = build_dataloader(cfg, split="val")
-    print(f"[data] split verified (0 overlap): train={n_tr} val={n_va} "
+    print(f"[data] {dataset_display_name(cfg.dataset)} split verified (0 overlap): train={n_tr} val={n_va} "
           f"(test={n_te} held out for evaluate.py) | img={cfg.image_size} | batch={cfg.batch_size} x accum={cfg.grad_accum_steps}")
 
     # ---- Model ----
@@ -222,7 +224,7 @@ def main() -> None:
         cfg.model_id, class_names, embed_dim=cfg.embed_dim, device=str(device),
         branch_width=cfg.branch_width, token_dropout=cfg.token_dropout,
         branch_dropout=cfg.branch_dropout, multilayer_fusion=cfg.multilayer_fusion,
-        learn_prototypes=cfg.learn_prototypes,
+        learn_prototypes=cfg.learn_prototypes, dataset=cfg.dataset,
     )
     trainable_params = model.trainable_parameters()
     n_train = sum(p.numel() for p in trainable_params)
@@ -386,8 +388,9 @@ def main() -> None:
             "config": asdict(cfg),
         }, latest_path)
 
-    print(f"[done] Training complete. Best val_loss = {best_val_loss:.4f} (val Top-1 = {best_val_top1:.2f}%). "
-          f"Run evaluate.py for the official 5,794-image test benchmark.")
+    print(f"[done] Training complete ({dataset_display_name(cfg.dataset)}). "
+          f"Best val_loss = {best_val_loss:.4f} (val Top-1 = {best_val_top1:.2f}%). "
+          f"Run evaluate.py for the official {n_te:,}-image test benchmark.")
 
 
 if __name__ == "__main__":

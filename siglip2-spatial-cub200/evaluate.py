@@ -10,8 +10,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from tqdm.auto import tqdm
 
-from config import ARCH_VERSION, BEST_MODEL, EVAL_SUMMARY, LAST_MODEL, Config
-from data_cub import build_dataloader, check_no_leakage, ensure_cub200, load_cub_class_names
+from config import ARCH_VERSION, BEST_MODEL, EVAL_SUMMARY, LAST_MODEL, Config, dataset_display_name
+from data_cub import build_dataloader, check_no_leakage, ensure_dataset, load_class_names
 from modules import SpatialPyramidBranch
 
 # (v_base (N, D) FP32 on device, patch_grids (N, [K,] C, H, W) on GPU or CPU, labels (N,) on device)
@@ -263,6 +263,7 @@ def main() -> None:
         )
 
     saved_cfg = ckpt.get("config", {})
+    dataset_name = saved_cfg.get("dataset", cfg.dataset)
     model_id = saved_cfg.get("model_id", cfg.model_id)
     embed_dim = int(saved_cfg.get("embed_dim", cfg.embed_dim))
     image_size = int(saved_cfg.get("image_size", cfg.image_size))
@@ -272,10 +273,11 @@ def main() -> None:
     multilayer_fusion = bool(saved_cfg.get("multilayer_fusion", False))
     learn_prototypes = bool(saved_cfg.get("learn_prototypes", cfg.learn_prototypes))
 
-    ensure_cub200(cfg.data_dir)
+    cfg.dataset = dataset_name
     cfg.image_size = image_size  # always evaluate checkpoint at its native training resolution
+    ensure_dataset(cfg)
     n_tr, n_va, n_te = check_no_leakage(cfg)
-    class_names = load_cub_class_names(cfg.data_dir)
+    class_names = load_class_names(cfg.data_dir, dataset=dataset_name)
     test_loader = build_dataloader(cfg, split="test")
 
     model = DualStreamSigLIP2(
@@ -283,7 +285,7 @@ def main() -> None:
         precomputed_prototypes=ckpt["text_prototypes"],
         branch_width=branch_width, token_dropout=token_dropout,
         branch_dropout=branch_dropout, multilayer_fusion=multilayer_fusion,
-        learn_prototypes=learn_prototypes,
+        learn_prototypes=learn_prototypes, dataset=dataset_name,
     )
     model.load_trainable_state_dict(ckpt["model"])
     model.eval()
@@ -325,7 +327,7 @@ def main() -> None:
     line = "=" * 68
     rows = [
         line,
-        f" CUB-200-2011 official test split ({best['num_images']} images, untouched during training)",
+        f" {dataset_display_name(dataset_name)} official test split ({best['num_images']} images, untouched during training)",
         f" Split audit (0 overlap)    : train={n_tr} | val={n_va} | test={n_te}",
         f" Selected best checkpoint   : epoch {ckpt.get('epoch', '?')}{val_note}",
         line,

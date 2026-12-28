@@ -6,3 +6,4 @@ Pillow>=10.0.0
 tqdm>=4.66.0
 numpy>=1.26.0
 sentencepiece>=0.2.0
+pyarrow>=15.0.0

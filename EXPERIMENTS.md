@@ -2,10 +2,10 @@
 
 **Companion Professor Brief & Literature Review:** [`PROPOSAL.md`](./PROPOSAL.md)
 
-**Locked Reviewer-Proof Protocol & Default Control Configuration (`patch_pyramid_v4`, Anchor `A1.0`):**
-> **One-Factor-at-a-Time Rule:** Unless a table row explicitly specifies a modified flag/value, **every** run uses the exact Default Control setup below:
+**Locked Reviewer-Proof Protocol & Default Control Configuration (`patch_pyramid_v4`, Pruned Anchor `A1.2`):**
+> **One-Factor-at-a-Time Rule:** Unless a table row explicitly specifies a modified flag/value, **every** run from `A1.2` onward uses the exact pruned Default Control setup below:
 > * **Backbone & Data:** `google/siglip2-so400m-patch16-384` (`384×384`, `24×24` grid, Step A) or `-512` (`512×512`, `32×32` grid, Step B) · auto-detected `embed_dim=1152` · `canonical_class_names=True` · `10%` stratified `val` (`val_fraction=0.1, split_seed=0`, 0 overlap with untouched official `test`).
-> * **Branch B Architecture:** `multilayer_fusion=True` (3 ViT depths `(18, 23, 27)`) · `use_coordconv=True` (`(xx, yy, rr)`) · `use_cbam=True` (Channel + $7\times 7$ Spatial Attention) · `pyramid_scales=2` (full + stride-2 half grid, `Avg+Max` pool) · `branch_width=256` · `token_dropout=0.15` · `branch_dropout=0.40`.
+> * **Branch B Architecture:** `multilayer_fusion=True` (3 ViT depths `(18, 23, 27)`) · **`use_coordconv=False`** (translation-equivariant `Conv2d`; `CoordConv` was pruned in `A1.2` after pure `Conv2d` improved `val_loss` `0.4752` $\rightarrow$ `0.4446` and Test Top-1 `91.11%` $\rightarrow$ `91.15% / 91.28%`) · `use_cbam=True` (Channel + $7\times 7$ Spatial Attention) · `pyramid_scales=2` (full + stride-2 half grid, `Avg+Max` pool) · `branch_width=256` · `token_dropout=0.15` · `branch_dropout=0.40`.
 > * **Fusion & Classifier:** `fusion_mode="scalar"` ($v_{\text{final}}=\text{Norm}(v_{\text{base}}+\alpha v_{\text{spatial}})$) · `alpha_init=0.05` (`0.0` for Zero-Shot) · `learn_prototypes=False` (100% frozen 8-template text prototypes).
 > * **Optimization & Selection:** **32 epochs** · `AdamW` (`lr_branch=3e-4`, `lr_alpha=2e-3`, `weight_decay=5e-2`, grad clip `1.0`) · `CosineAnnealingLR(eta_min=1e-6)` · `batch_size=32` · **train** `label_smoothing=0.1` · **validation checkpoint selection** `label_smoothing=0.0` (unsmoothed NLL) · `seed=42`, `cudnn.deterministic=True`.
 
@@ -29,19 +29,19 @@
 ## Step A — Architecture & Fusion Ablations FIRST, Tuning SECOND, Baselines THIRD (`CUB-200 @ 384×384`, 32 Epochs)
 
 ### Table A1: Component & Fusion-Gate Ablations (`so400m-384`, 32 Epochs, `seed=42`)
-*Default HPs: `lr_branch=3e-4`, `width=256`, `wd=5e-2`, `drop=0.15/0.40`, `alpha_init=0.05`. Within each run, `best_model.pt` is chosen strictly by lowest unsmoothed `Val Loss` (`0` test leakage); architectural components are retained when removing them degrades official 5,794-image test accuracy.*
+*Pruning Update: Removing `CoordConv` (`A1.2`) improved `val_loss` (`0.4752` $\rightarrow$ `0.4446`), `val_top1` (`90.00%` $\rightarrow$ `90.67%`), and `Test Top-1` (`91.11%` $\rightarrow$ `91.15% / 91.28%`). **`A1.2` (`use_coordconv=False`) is therefore promoted to our Pruned Default Anchor**, and `A1.3–A1.8` test clean 1-factor ablations on `A1.2` so the final paper never needs to include `CoordConv`.*
 
-| ID | Variant (`config.py` 1-Line Switch vs. `A1.0`) | 3-Layer | `CoordConv` | `CBAM` | 2-Scale | Fusion Mode | Frozen Proto | Params | Peak VRAM | Best Ep | `Val Loss` $\downarrow$ | `Val Top-1` | **Best `Test Top-1 / Top-5`** | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ vs. `A1.0` *(Best / Ep32)* |
+| ID | Variant (1-Factor Change vs. Pruned Anchor `A1.2`) | 3-Layer | `CoordConv` | `CBAM` | 2-Scale | Fusion Mode | Frozen Proto | Params | Peak VRAM | Best Ep | `Val Loss` $\downarrow$ | `Val Top-1` | **Best `Test Top-1 / Top-5`** | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ vs. `A1.2` *(Best / Ep32)* |
 |---|---|:---:|:---:|:---:|:---:|:---:|:---:|---:|---:|---:|---:|---:|---|---|---|
-| `A1.0` | **Full Anchor** *(current `config.py` default)* | ✓ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,965,867` | `4.68 GB` | `32` | `0.4752` | `90.00` | **`91.11` / `98.36`** | **`91.11` / `98.36`** | `0.00` / `0.00` *(+11.84 vs ZS)* |
-| `A1.1` | `multilayer_fusion = False` *(Layer 27 only)* | ✗ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,958,952` | `2.19 GB` | `32` | `0.4513` | `90.33` | `90.46` / `98.50` | `90.46` / `98.50` | **`-0.65` / `-0.65`** |
-| `A1.2` | `use_coordconv = False` *(Std `Conv2d`)* | ✓ | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,937,451` | — | — | — | — | — / — | — / — | — / — |
-| `A1.3` | `use_cbam = False` *(No Channel/Spatial Attn)* | ✓ | ✓ | ✗ | ✓ | `scalar` | ✓ | `3,940,997` | — | — | — | — | — / — | — / — | — / — |
-| `A1.4` | `pyramid_scales = 1` *(Single `24×24` scale)* | ✓ | ✓ | ✓ | ✗ | `scalar` | ✓ | `3,899,819` | — | — | — | — | — / — | — / — | — / — |
-| `A1.5` | `use_coordconv = False, use_cbam = False` | ✓ | ✗ | ✗ | ✓ | `scalar` | ✓ | `3,912,581` | — | — | — | — | — / — | — / — | — / — |
-| `A1.6` | `fusion_mode = "channel"` *(LayerScale $\mathbb{R}^{1152}$)* | ✓ | ✓ | ✓ | ✓ | `channel` | ✓ | `3,967,018` | — | — | — | — | — / — | — / — | — / — |
-| `A1.7` | `fusion_mode = "dynamic"` *(Per-image MLP $\alpha(x)$)* | ✓ | ✓ | ✓ | ✓ | `dynamic` | ✓ | `4,113,580` | — | — | — | — | — / — | — / — | — / — |
-| `A1.8` | `learn_prototypes = True` *(Classifier residual)* | ✓ | ✓ | ✓ | ✓ | `scalar` | ✗ | `4,196,267` | — | — | — | — | — / — | — / — | — / — |
+| `A1.0` | *(Pre-prune)* `+CoordConv` (`use_coordconv = True`) | ✓ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,965,867` | `4.68 GB` | `32` | `0.4752` | `90.00` | `91.11` / `98.36` | `91.11` / `98.36` | `-0.04` / `-0.17` |
+| `A1.1` | *(Pre-prune)* `+CoordConv`, `multilayer_fusion = False` | ✗ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,958,952` | `2.19 GB` | `32` | `0.4513` | `90.33` | `90.46` / `98.50` | `90.46` / `98.50` | `-0.69` / `-0.82` |
+| `A1.2` | **Pruned Full Anchor** (`use_coordconv = False`) | ✓ | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,937,451` | `4.68 GB` | `28` | **`0.4446`** | **`90.67`** | **`91.15` / `98.12`** | **`91.28` / `98.03`** | `0.00` / `0.00` *(+11.87 / +12.01 vs ZS)* |
+| `A1.3` | **w/o `CBAM`** (`use_cbam = False`) | ✓ | ✗ | ✗ | ✓ | `scalar` | ✓ | `3,912,581` | — | — | — | — | — / — | — / — | — / — |
+| `A1.4` | **w/o 2-Scale Pyramid** (`pyramid_scales = 1`) | ✓ | ✗ | ✓ | ✗ | `scalar` | ✓ | `3,871,403` | — | — | — | — | — / — | — / — | — / — |
+| `A1.5` | **w/o Multi-Layer Fusion** (`multilayer_fusion = False`) | ✗ | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,930,536` | — | — | — | — | — / — | — / — | — / — |
+| `A1.6` | **Channel Gate (`LayerScale`)** (`fusion_mode = "channel"`) | ✓ | ✗ | ✓ | ✓ | `channel` | ✓ | `3,938,602` | — | — | — | — | — / — | — / — | — / — |
+| `A1.7` | **Dynamic MLP Gate** (`fusion_mode = "dynamic"`) | ✓ | ✗ | ✓ | ✓ | `dynamic` | ✓ | `4,085,164` | — | — | — | — | — / — | — / — | — / — |
+| `A1.8` | **Learnable Prototypes** (`learn_prototypes = True`) | ✓ | ✗ | ✓ | ✓ | `scalar` | ✗ | `4,167,851` | — | — | — | — | — / — | — / — | — / — |
 
 * **Locked Final Architecture & Fusion Gate $\mathcal{M}^*$ (lowest `Val Loss` in Table A1):** `TBD after Table A1`
 
@@ -75,7 +75,7 @@
 | `A3.4` | `CLIP-Adapter` (IJCV 2024) | `v_base` | `663,554` | Ep 7 (`0.6027`, `lr=1e-3`) | `87.45` / `97.88` | `88.42` / `96.86` | `+8.18` / `+9.15` | `0.002 ms` |
 | `A3.5` | `Tip-Adapter` (ECCV 2022) | `v_base` | `0` *(cache)* | `a=2, b=10` (`0.6322`) | `83.78` / `98.19` | N/A | `+4.50` / N/A | `0.007 ms` |
 | `A3.6` | `Tip-Adapter-F` (ECCV 2022) | `v_base` | `6,213,889` | Ep 2 (`0.7672`, `lr=5e-4`) | `84.48` / `98.57` | `88.19` / `98.77` | `+5.21` / `+8.92` | `0.006 ms` |
-| `A3.7` | **Ours (`A1.0` Anchor; update if $\mathcal{M}^*,\theta^*$ improves)** | `v_base` + 3-layer `24×24` | `3,965,867` | Ep 32 (`0.4752`, `lr=3e-4`) | **`91.11` / `98.36`** | **`91.11` / `98.36`** | **`+11.84` / `+11.84`** | `~1.06 ms` |
+| `A3.7` | **Ours (`A1.2` Pruned Anchor; update if $\mathcal{M}^*,\theta^*$ improves)** | `v_base` + 3-layer `24×24` | `3,937,451` | Ep 28 (`0.4446`, `lr=3e-4`) | **`91.15` / `98.12`** | **`91.28` / `98.03`** | **`+11.87` / `+12.01`** | `~0.85 ms` |
 
 ---
 

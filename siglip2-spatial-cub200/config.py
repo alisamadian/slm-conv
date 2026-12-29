@@ -62,13 +62,13 @@ class Config:
     val_fraction: float = 0.1
     split_seed: int = 0
 
-    # Spatial Branch B & Fusion Ablation Switches (currently set to Run A1.2: w/o CoordConv)
+    # Spatial Branch B & Fusion Ablation Switches (CoordConv pruned in A1.2; currently set to Run A1.3: w/o CBAM)
     branch_width: int = 256
     token_dropout: float = 0.15
     branch_dropout: float = 0.4
     multilayer_fusion: bool = True       # fuse 3 relative ViT depths (18, 23, 27) via softmax weights
-    use_coordconv: bool = False          # A1.2 ablation: standard Conv2d vs CoordConv2d (xx, yy, rr)
-    use_cbam: bool = True                # apply Channel + 7x7 Spatial Attention in stem and blocks
+    use_coordconv: bool = False          # pruned after A1.2: pure Conv2d beat CoordConv (val_loss 0.4446 vs 0.4752)
+    use_cbam: bool = False               # A1.3 ablation: w/o CBAM attention (True in default pruned anchor)
     pyramid_scales: int = 2              # 2 = multi-scale (HxW + H/2xW/2); 1 = single-scale (HxW only)
     fusion_mode: str = "scalar"          # "scalar" | "channel" (LayerScale R^D) | "dynamic" (per-image MLP)
     alpha_init: float = 0.05             # > 0 breaks the alpha=0 saddle point & prevents random sign flips

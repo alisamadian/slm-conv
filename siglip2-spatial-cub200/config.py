@@ -33,6 +33,8 @@ DATASET_SPECS = {
     },
 }
 
+VALID_FUSION_MODES = ("scalar", "channel", "dynamic")
+
 
 def dataset_display_name(dataset: str) -> str:
     return DATASET_SPECS[dataset]["display_name"] if dataset in DATASET_SPECS else dataset
@@ -43,11 +45,11 @@ class Config:
     # Active benchmark: "cub200" | "aircraft" | "cars"  (currently set to Run A1.0 anchor)
     dataset: str = "cub200"
 
-    # Frozen Branch A (SigLIP 2: 384px for Step A sweep/ablations, 512px for Step B Big Three)
+    # Frozen Branch A (SigLIP 2: 384px for Step A ablations/sweep, 512px for Step B Big Three)
     model_id: str = "google/siglip2-so400m-patch16-384"
     image_size: int = 384
-    embed_dim: int = 1152
-    num_classes: int = 0  # auto-filled from DATASET_SPECS[dataset] when 0
+    embed_dim: int = 0    # auto-detected from loaded SigLIP 2 backbone when <= 0 (768/1152/1536)
+    num_classes: int = 0  # auto-filled from DATASET_SPECS[dataset] when <= 0
 
     # Paths (auto-derived per dataset when left empty so runs never overwrite each other)
     data_root: str = "/content/data"
@@ -60,20 +62,25 @@ class Config:
     val_fraction: float = 0.1
     split_seed: int = 0
 
-    # Spatial Branch B (CoordConv + CBAM over frozen SigLIP 2 patch grid: 24x24 @ 384 / 32x32 @ 512)
+    # Spatial Branch B & Fusion Ablation Switches (1-line toggles for Table A1)
     branch_width: int = 256
     token_dropout: float = 0.15
     branch_dropout: float = 0.4
-    multilayer_fusion: bool = True       # fuse 3 ViT depths (e.g. layers 18, 23, 27) via learned softmax weights
+    multilayer_fusion: bool = True       # fuse 3 relative ViT depths (e.g. 18, 23, 27) via softmax weights
+    use_coordconv: bool = True           # append normalized (xx, yy, rr) spatial coordinates to convs
+    use_cbam: bool = True                # apply Channel + 7x7 Spatial Attention in stem and blocks
+    pyramid_scales: int = 2              # 2 = multi-scale (HxW + H/2xW/2); 1 = single-scale (HxW only)
+    fusion_mode: str = "scalar"          # "scalar" | "channel" (LayerScale R^D) | "dynamic" (per-image MLP)
+    alpha_init: float = 0.05             # > 0 breaks the alpha=0 saddle point & prevents random sign flips
     canonical_class_names: bool = True   # universal full <Parent/Make + Subtype/Species> names from metadata
     learn_prototypes: bool = False       # optional zero-init residual on text prototypes for ablations
 
-    # Optimisation (held identical across all datasets for clean cross-dataset comparison)
+    # Optimisation (held identical across datasets; val_loss always uses unsmoothed NLL = 0.0)
     batch_size: int = 32
     grad_accum_steps: int = 1  # effective batch size 32
     epochs: int = 32
     lr_branch: float = 3e-4
-    lr_alpha: float = 2e-3  # smooth residual growth for alpha, logit_scale, and layer weights
+    lr_alpha: float = 2e-3  # smooth residual growth for alpha/gate, logit_scale, and layer weights
     lr_proto: float = 1e-4  # used only when learn_prototypes=True
     weight_decay: float = 5e-2
     label_smoothing: float = 0.1
@@ -85,6 +92,12 @@ class Config:
     def __post_init__(self) -> None:
         if self.dataset not in DATASET_SPECS:
             raise ValueError(f"Unknown dataset {self.dataset!r}; choose one of {tuple(DATASET_SPECS)}")
+        if self.pyramid_scales not in (1, 2):
+            raise ValueError(f"pyramid_scales must be 1 or 2, got {self.pyramid_scales!r}")
+        if self.fusion_mode not in VALID_FUSION_MODES:
+            raise ValueError(f"fusion_mode must be one of {VALID_FUSION_MODES}, got {self.fusion_mode!r}")
+        if self.alpha_init <= 0.0:
+            raise ValueError(f"alpha_init must be > 0 to avoid the alpha=0 zero-gradient saddle, got {self.alpha_init!r}")
         spec = DATASET_SPECS[self.dataset]
         if self.num_classes <= 0:
             self.num_classes = int(spec["num_classes"])
@@ -95,9 +108,10 @@ class Config:
 
 
 # Checkpoint format version & file names inside ``Config.drive_save_dir``.
-ARCH_VERSION = "patch_pyramid_v3"
+ARCH_VERSION = "patch_pyramid_v4"
 CHECKPOINT_LATEST = "checkpoint_latest.pt"
 BEST_MODEL = "best_model.pt"
 LAST_MODEL = "last_model.pt"
 METRICS_CSV = "metrics.csv"
 EVAL_SUMMARY = "eval_summary.txt"
+BASELINES_SUMMARY = "baselines_summary.txt"

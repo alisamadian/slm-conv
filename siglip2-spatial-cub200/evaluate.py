@@ -1,4 +1,4 @@
-"""Benchmark frozen SigLIP 2 baseline vs. trained Dual-Stream checkpoints on the official CUB-200 test split."""
+"""Benchmark frozen SigLIP 2 baseline vs. trained Dual-Stream checkpoints on the official test split."""
 
 import math
 import os
@@ -7,12 +7,10 @@ from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from tqdm.auto import tqdm
 
 from config import ARCH_VERSION, BEST_MODEL, EVAL_SUMMARY, LAST_MODEL, Config, dataset_display_name
 from data_cub import build_dataloader, check_no_leakage, ensure_dataset, load_class_names
-from modules import SpatialPyramidBranch
 
 # (v_base (N, D) FP32 on device, patch_grids (N, [K,] C, H, W) on GPU or CPU, labels (N,) on device)
 VisionCache = Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
@@ -132,49 +130,17 @@ def _score_hits(logits: torch.Tensor, labels: torch.Tensor) -> Tuple[int, int]:
 
 @torch.no_grad()
 def _benchmark_test_set(model, last_ckpt: Optional[dict], test_loader, device: torch.device,
-                        branch_width: int, token_dropout: float, branch_dropout: float,
                         image_size: int) -> Dict[str, Dict[str, float]]:
     """Single-pass test benchmark: runs frozen Branch A once per batch and scores all heads."""
     model.eval()
-    use_cuda = device.type == "cuda"
-
-    # Optional lightweight head for the final epoch checkpoint (reuses the same frozen Branch A).
-    last_head = None
-    if last_ckpt is not None:
-        last_branch = SpatialPyramidBranch(
-            in_dim=model.vision_dim, embed_dim=model.embed_dim, width=branch_width,
-            token_dropout=token_dropout, head_dropout=branch_dropout,
-            num_layers=model.num_fusion_layers,
-        ).to(device)
-        last_state = last_ckpt["model"]
-        last_branch.load_state_dict(last_state["spatial_branch"])
-        last_branch.eval()
-        last_alpha = torch.as_tensor(last_state["alpha"], dtype=torch.float32, device=device)
-        last_scale = torch.as_tensor(last_state["log_scale"], dtype=torch.float32, device=device).clamp(
-            math.log(5.0), math.log(60.0)
-        ).exp()
-        if "proto_delta" in last_state:
-            delta = torch.as_tensor(last_state["proto_delta"], dtype=torch.float32, device=device)
-            last_protos = F.normalize(model.text_prototypes + delta, dim=-1)
-        else:
-            last_protos = model.text_prototypes
-        last_head = (last_branch, last_alpha, last_scale, last_protos)
-
-    def forward_last(v_base: torch.Tensor, patch_grid: torch.Tensor) -> torch.Tensor:
-        branch, alpha, scale, protos = last_head
-        pg = patch_grid if use_cuda else patch_grid.float()
-        with torch.autocast("cuda", dtype=torch.float16, enabled=use_cuda):
-            v_sp = branch(pg)
-        v_sp = F.normalize(v_sp.float(), dim=-1)
-        v_final = F.normalize(v_base + alpha * v_sp, dim=-1)
-        return scale * (v_final @ protos.T)
+    forward_last = model.build_inference_head(last_ckpt["model"]) if last_ckpt is not None else None
 
     # Warm-up so CUDA init / kernel selection is not counted in latency.
     warm = torch.randn(2, 3, image_size, image_size, device=device)
     vb_w, pg_w = model.encode_vision(warm)
     model.forward_from_vision(vb_w, None, force_zero_alpha=True)
     model.forward_from_vision(vb_w, pg_w, force_zero_alpha=False)
-    if last_head is not None:
+    if forward_last is not None:
         forward_last(vb_w, pg_w)
     _sync(device)
 
@@ -182,7 +148,7 @@ def _benchmark_test_set(model, last_ckpt: Optional[dict], test_loader, device: t
         "base": [0, 0, 0.0],
         "best": [0, 0, 0.0],
     }
-    if last_head is not None:
+    if forward_last is not None:
         stats["last"] = [0, 0, 0.0]
     total = 0
 
@@ -216,7 +182,7 @@ def _benchmark_test_set(model, last_ckpt: Optional[dict], test_loader, device: t
         stats["best"][1] += c5
         stats["best"][2] += dt_vision + dt_best
 
-        if last_head is not None:
+        if forward_last is not None:
             t0 = time.perf_counter()
             logits_last = forward_last(v_base, patch_grid)
             _sync(device)
@@ -248,6 +214,16 @@ def _atomic_write_text(text: str, path: str) -> None:
     os.replace(tmp, path)
 
 
+def _configs_match_for_pair(best_cfg: dict, last_cfg: dict) -> bool:
+    keys = (
+        "dataset", "model_id", "image_size", "branch_width", "multilayer_fusion",
+        "use_coordconv", "use_cbam", "pyramid_scales", "fusion_mode",
+        "canonical_class_names", "learn_prototypes", "lr_branch", "weight_decay",
+        "token_dropout", "branch_dropout", "epochs", "seed",
+    )
+    return all(best_cfg.get(k) == last_cfg.get(k) for k in keys)
+
+
 def main() -> None:
     from model import DualStreamSigLIP2  # local import keeps train.py imports light
 
@@ -258,7 +234,6 @@ def main() -> None:
     if not os.path.isfile(best_path):
         raise FileNotFoundError(f"{best_path} not found. Run train.py first.")
 
-    # Trusted, self-produced checkpoint (contains only small tensors + metadata).
     ckpt = torch.load(best_path, map_location="cpu", weights_only=False)
     if ckpt.get("arch_version") != ARCH_VERSION:
         raise RuntimeError(
@@ -274,9 +249,14 @@ def main() -> None:
     branch_width = int(saved_cfg.get("branch_width", cfg.branch_width))
     token_dropout = float(saved_cfg.get("token_dropout", cfg.token_dropout))
     branch_dropout = float(saved_cfg.get("branch_dropout", cfg.branch_dropout))
-    multilayer_fusion = bool(saved_cfg.get("multilayer_fusion", False))
-    canonical_names = bool(saved_cfg.get("canonical_class_names", False))
-    learn_prototypes = bool(saved_cfg.get("learn_prototypes", cfg.learn_prototypes))
+    multilayer_fusion = bool(saved_cfg.get("multilayer_fusion", True))
+    use_coordconv = bool(saved_cfg.get("use_coordconv", True))
+    use_cbam = bool(saved_cfg.get("use_cbam", True))
+    pyramid_scales = int(saved_cfg.get("pyramid_scales", 2))
+    fusion_mode = str(saved_cfg.get("fusion_mode", "scalar"))
+    alpha_init = float(saved_cfg.get("alpha_init", 0.05))
+    canonical_names = bool(saved_cfg.get("canonical_class_names", True))
+    learn_prototypes = bool(saved_cfg.get("learn_prototypes", False))
 
     cfg.dataset = dataset_name
     cfg.image_size = image_size  # always evaluate checkpoint at its native training resolution
@@ -290,7 +270,10 @@ def main() -> None:
         precomputed_prototypes=ckpt["text_prototypes"],
         branch_width=branch_width, token_dropout=token_dropout,
         branch_dropout=branch_dropout, multilayer_fusion=multilayer_fusion,
-        learn_prototypes=learn_prototypes, dataset=dataset_name,
+        use_coordconv=use_coordconv, use_cbam=use_cbam,
+        pyramid_scales=pyramid_scales, fusion_mode=fusion_mode,
+        alpha_init=alpha_init, learn_prototypes=learn_prototypes,
+        dataset=dataset_name,
     )
     model.load_trainable_state_dict(ckpt["model"])
     model.eval()
@@ -299,20 +282,10 @@ def main() -> None:
     last_path = os.path.join(cfg.drive_save_dir, LAST_MODEL)
     if os.path.isfile(last_path):
         cand = torch.load(last_path, map_location="cpu", weights_only=False)
-        cand_cfg = cand.get("config", {})
-        if (cand.get("arch_version") == ARCH_VERSION
-                and cand_cfg.get("dataset", dataset_name) == dataset_name
-                and cand_cfg.get("model_id", model_id) == model_id
-                and int(cand_cfg.get("branch_width", branch_width)) == branch_width
-                and bool(cand_cfg.get("multilayer_fusion", False)) == multilayer_fusion
-                and bool(cand_cfg.get("learn_prototypes", False)) == learn_prototypes):
+        if cand.get("arch_version") == ARCH_VERSION and _configs_match_for_pair(saved_cfg, cand.get("config", {})):
             last_ckpt = cand
 
-    results = _benchmark_test_set(
-        model, last_ckpt, test_loader, device,
-        branch_width=branch_width, token_dropout=token_dropout,
-        branch_dropout=branch_dropout, image_size=image_size,
-    )
+    results = _benchmark_test_set(model, last_ckpt, test_loader, device, image_size=image_size)
     base, best = results["base"], results["best"]
 
     trainable = sum(p.numel() for p in model.trainable_parameters())
@@ -334,48 +307,56 @@ def main() -> None:
     else:
         fusion_line = f" Multi-layer patch fusion   : False (final layer {model.selected_layers[0]} only)"
 
-    line = "=" * 68
-    rows = [
-        line,
-        f" {dataset_display_name(dataset_name)} official test split ({best['num_images']} images, untouched during training)",
-        f" Split audit (0 overlap)    : train={n_tr} | val={n_va} | test={n_te}",
-        f" Selected best checkpoint   : epoch {ckpt.get('epoch', '?')}{val_note}",
-        line,
-        f" {'Model':<38}{'Top-1 (%)':>10}{'Top-5 (%)':>10}{'ms/img':>9}",
-        f" {'-' * 66}",
-        f" {'Frozen SigLIP 2 baseline':<38}{base['top1']:>10.2f}{base['top5']:>10.2f}{base['ms_per_image']:>9.2f}",
-        f" {'Dual-Stream (best val ckpt)':<38}{best['top1']:>10.2f}{best['top5']:>10.2f}{best['ms_per_image']:>9.2f}",
-    ]
-    if "last" in results:
-        last = results["last"]
-        lbl = f"Dual-Stream (final epoch {last_ckpt.get('epoch', '?')})"
-        rows.append(f" {lbl:<38}{last['top1']:>10.2f}{last['top5']:>10.2f}{last['ms_per_image']:>9.2f}")
-
-    rows.extend([
-        f" {'-' * 66}",
-        f" Net Top-1 gain vs baseline : {best['top1'] - base['top1']:+.2f} pts (best val ckpt)",
-        f" Net Top-5 gain vs baseline : {best['top5'] - base['top5']:+.2f} pts (best val ckpt)",
-    ])
-    if "last" in results:
-        last = results["last"]
-        rows.append(f" Final-epoch Top-1 gain     : {last['top1'] - base['top1']:+.2f} pts")
     lr_b = saved_cfg.get("lr_branch", cfg.lr_branch)
     wd_v = saved_cfg.get("weight_decay", cfg.weight_decay)
     ep_cfg = saved_cfg.get("epochs", cfg.epochs)
     seed_v = saved_cfg.get("seed", cfg.seed)
+    arch_line = (f" Branch B switches          : coordconv={use_coordconv} | cbam={use_cbam} | "
+                 f"scales={pyramid_scales} | canonical={canonical_names} | learn_proto={learn_prototypes}")
     hp_line = (f" Hyperparameters            : epochs={ep_cfg} | width={branch_width} | lr={lr_b:.1e} | "
                f"wd={wd_v:g} | drop={token_dropout:g}/{branch_dropout:g} | seed={seed_v}")
+    peak_vram_gb = float(
+        max(ckpt.get("peak_vram_gb", 0.0) or 0.0,
+            (last_ckpt.get("peak_vram_gb", 0.0) if last_ckpt is not None else 0.0) or 0.0)
+    )
+    vram_str = f"{peak_vram_gb:.2f} GB" if peak_vram_gb > 0 else "N/A"
+
+    line = "=" * 72
+    rows = [
+        line,
+        f" {dataset_display_name(dataset_name)} official test split ({best['num_images']} images, untouched during training)",
+        f" Split audit (0 overlap)    : train={n_tr} | val={n_va} | test={n_te}",
+        f" Backbone & embedding dim   : {model_id} | vision={model.vision_dim} -> embed={model.embed_dim}",
+        f" Selected best checkpoint   : epoch {ckpt.get('epoch', '?')}{val_note}",
+        line,
+        f" {'Model':<40}{'Top-1 (%)':>10}{'Top-5 (%)':>10}{'ms/img':>9}",
+        f" {'-' * 70}",
+        f" {'Frozen SigLIP 2 baseline':<40}{base['top1']:>10.2f}{base['top5']:>10.2f}{base['ms_per_image']:>9.2f}",
+        f" {'Dual-Stream (best val_loss ckpt)':<40}{best['top1']:>10.2f}{best['top5']:>10.2f}{best['ms_per_image']:>9.2f}",
+    ]
+    if "last" in results:
+        last = results["last"]
+        lbl = f"Dual-Stream (final epoch {last_ckpt.get('epoch', '?')})"
+        rows.append(f" {lbl:<40}{last['top1']:>10.2f}{last['top5']:>10.2f}{last['ms_per_image']:>9.2f}")
 
     rows.extend([
-        f" Learned alpha (best ckpt)  : {model.alpha.item():.4f}",
+        f" {'-' * 70}",
+        f" Net Top-1 gain vs baseline : {best['top1'] - base['top1']:+.2f} pts (best val_loss ckpt)",
+        f" Net Top-5 gain vs baseline : {best['top5'] - base['top5']:+.2f} pts (best val_loss ckpt)",
+    ])
+    if "last" in results:
+        last = results["last"]
+        rows.append(f" Final-epoch Top-1 gain     : {last['top1'] - base['top1']:+.2f} pts")
+    rows.extend([
+        f" Fusion gate ({fusion_mode:<7})      : {model.alpha_detail_str()}",
         f" Learned logit scale        : {model.logit_scale().item():.3f}",
         fusion_line,
+        arch_line,
         hp_line,
-        f" Canonical class names      : {canonical_names}",
-        f" Learnable prototypes       : {learn_prototypes}",
         f" Trainable parameters       : {trainable:,}",
         f" Frozen parameters (vision) : {frozen:,}",
         f" Total parameters           : {total_params:,} ({100.0 * trainable / total_params:.2f}% trainable)",
+        f" Peak training VRAM         : {vram_str}",
         f" Device                     : {torch.cuda.get_device_name(device) if device.type == 'cuda' else 'cpu'}"
         f" | img {image_size} | batch size {cfg.batch_size}",
         line,

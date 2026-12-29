@@ -4,21 +4,22 @@
 
 ---
 
-## 1. Motivation & Core Method
+## 1. Motivation & Core Method (`patch_pyramid_v4`)
 
 * **Bottleneck in Frozen VLMs:** Contrastive VLMs (**CLIP**, **SigLIP 2**) collapse dense 2D patch grids (`24×24` at `384px`, `32×32` at `512px`) into one global vector `v_base`, losing local part geometry critical for **Fine-Grained Visual Classification (FGVC)**.
-* **Bottleneck in Existing PEFT:** Full fine-tuning updates `400M+` weights and risks overfitting (`30–60` images/class). In-block adapters (`VPT`, `LoRA`, `ConvPass`, `DA-VPT+`) train `< 1%` weights *inside* ViT blocks, still forcing full backpropagation through all Transformer layers.
+* **Bottleneck in Existing PEFT:** Full fine-tuning updates `400M+` weights and risks overfitting (`30–60` images/class). In-block adapters (`VPT`, `LoRA`, `ConvPass`, `DA-VPT+`, `DeAR`) train `< 1%` weights *inside* ViT blocks, still forcing full backpropagation through all Transformer layers.
 * **Our Solution (`0.92%` Trainable, `0` Backbone Backprop):**
-  1. **Frozen Branch A (`SigLIP 2 So400m`, `428.8M` params):** Precomputes 8-template class prototypes $W_{\text{text}}$ once (then deletes the text tower). Extracts global `v_base` plus 2D patch grids from **3 relative ViT depths** $(18, 23, 27)$ under `torch.no_grad()` FP16 (`< 9 GB` VRAM on a single free Colab T4).
-  2. **Trainable Branch B (`3.97M` params):** Per-layer `LayerNorm` + learned softmax depth fusion $\rightarrow$ `CoordConv` stem $(x, y, r)$ + `CBAM` (Channel & $7\times 7$ Spatial Attention) $\rightarrow$ 2-scale residual `CoordConvBlock` pyramid (`32×32` & `16×16`) $\rightarrow$ multi-scale `Avg+Max` pooling.
-  3. **Zero-Init Residual Fusion (Frozen Prototypes):**
-     $$v_{\text{final}} = \text{Normalize}\!\left(v_{\text{base}} + \alpha \cdot v_{\text{spatial}}\right), \qquad \text{logits} = s \cdot \left(v_{\text{final}}\, W_{\text{text}}^{\top}\right), \quad \alpha_0 = 0$$
+  1. **Frozen Branch A (`SigLIP 2`, auto-detected `768 / 1152 / 1536`-D):** Precomputes 8-template class prototypes $W_{\text{text}}$ once (then deletes the text tower). Extracts global `v_base` plus 2D patch grids from **3 relative ViT depths** $(2L/3, 5L/6, L)$ under `torch.no_grad()` FP16 (`< 9 GB` VRAM on a single free Colab T4).
+  2. **Trainable Branch B (`3.97M` params on `So400m`):** Per-layer `LayerNorm` + learned softmax depth fusion $\rightarrow$ `CoordConv` stem $(x, y, r)$ + `CBAM` (Channel & $7\times 7$ Spatial Attention) $\rightarrow$ 2-scale residual `CoordConvBlock` pyramid (`H×W` & `H/2×W/2`) $\rightarrow$ multi-scale `Avg+Max` pooling.
+  3. **Gated Hypersphere Residual Fusion (Frozen Prototypes):**
+     $$v_{\text{final}} = \text{Normalize}\!\left(v_{\text{base}} + g(x) \odot v_{\text{spatial}}\right), \qquad \text{logits} = s \cdot \left(v_{\text{final}}\, W_{\text{text}}^{\top}\right)$$
+     Evaluated at exact $g = 0$ for the Zero-Shot baseline, and trained from $g_0 = 0.05$ (breaking the $\alpha=0$ zero-gradient saddle point and eliminating random sign flips), with systematic ablation across **Scalar $\alpha \in \mathbb{R}$**, **Per-Channel Vector $\boldsymbol{\alpha} \in \mathbb{R}^D$ (`LayerScale`)**, and **Image-Adaptive Dynamic MLP Gate $\alpha(x) \in \mathbb{R}_+$**.
 
 ---
 
 ## 2. Feasibility Results Across the FGVC "Big Three" (`512×512`, 25 Epochs)
 
-Strict 3-way split (`10%` stratified validation held out from train with `split_seed=0`; official test set 100% untouched; checkpoints picked by lowest `val_loss`):
+Strict 3-way split (`10%` stratified validation held out from train with `split_seed=0`; official test set 100% untouched):
 
 | Dataset | Classes | Frozen SigLIP 2 Zero-Shot | **Ours (`0.92%` params)** Best-Val / Final | Net Gain ($\Delta$ Top-1) | Learned ViT Depth Weights `[L18, L23, L27]` | Latency Overhead |
 |---|---:|---:|---:|---:|---|---|
@@ -32,7 +33,7 @@ Strict 3-way split (`10%` stratified validation held out from train with `split_
 
 ## 3. Positioning vs. Rival Literature (2022–2026) & Reading List
 
-### A. Frozen-VLM Adapters (Direct Same-Backbone Baselines We Run)
+### A. Frozen-VLM Adapters (Direct Same-Backbone Baselines Run via `baselines.py`)
 | Method & Venue | Paper | Mechanism | 2D Spatial Grid? | Backbone Backprop? |
 |---|---|---|---|---|
 | **SigLIP 2** *(2025)* | [arXiv:2502.14786](https://arxiv.org/abs/2502.14786) | Base VLM zero-shot (`alpha = 0`). | No (`v_base`) | **No** |
@@ -59,9 +60,9 @@ Strict 3-way split (`10%` stratified validation held out from train with `split_
 
 ---
 
-## 4. Validation Roadmap (Tracked in [`EXPERIMENTS.md`](./EXPERIMENTS.md))
+## 4. Reviewer-Proof Validation Roadmap (Tracked in [`EXPERIMENTS.md`](./EXPERIMENTS.md))
 
-Uniform **32-epoch** schedule reporting **Best `val_loss` Checkpoint**, **Final Epoch 32**, **Trainable Params**, **Peak VRAM**, and **Latency**:
-1. **Step A (`CUB-200 @ 384px`):** (A1) **Component Ablation & Architecture Pruning FIRST** (verify `Multi-Layer`, `CoordConv`, `CBAM`, `2-Scale` each lower `val_loss`; drop any non-helping module before tuning), (A2) **Hyperparameter Sensitivity Sweep** on the verified architecture, and (A3) **Same-Backbone Frozen-VLM Baselines** (`Linear Probe`, `TaskRes`, `CLIP-Adapter`, `Tip-Adapter-F`).
-2. **Step B (`512px` Big Three, Scaling & Seeds):** Final 32-epoch runs on `CUB-200`, `FGVC-Aircraft`, and `Stanford Cars` (Table B1), backbone scaling (`SigLIP 2 Base` vs. `So400m`, Table B2), and 3-seed `Mean ± Std` (Table B3).
+Uniform **32-epoch** schedule, selecting `best_model.pt` strictly by **unsmoothed validation NLL (`label_smoothing=0.0`)** while training with `label_smoothing=0.1`, reporting **Best `val_loss` Checkpoint**, **Final Epoch 32**, **Params**, **Peak VRAM**, and **Latency**:
+1. **Step A (`CUB-200 @ 384px`):** (A1) **Component & Fusion Gate Ablations FIRST** (verify `Multi-Layer`, `CoordConv`, `CBAM`, `2-Scale`, and `Scalar` vs. `Channel` vs. `Dynamic` fusion gate; prune any non-helping component before tuning), (A2) **Hyperparameter Sensitivity Sweep** on locked $\mathcal{M}^*$, and (A3) **Same-Backbone Frozen-VLM Baselines** (`baselines.py`, `< 8 min` total).
+2. **Step B (`512px` Big Three, Scaling & Seeds):** Final 32-epoch runs on `CUB-200`, `FGVC-Aircraft`, and `Stanford Cars` + fast `baselines.py` comparisons (Table B1), backbone scaling (`SigLIP 2 Base 768d` vs. `So400m 1152d`, Table B2), and 3-seed `Mean ± Std` (Table B3).
 3. **Step C (Paper Figures):** `CBAM` $32\times 32$ spatial attention heatmaps, cross-domain ViT layer-weight chart, and accuracy-vs-VRAM/parameter Pareto plot.

@@ -1,4 +1,4 @@
-"""Trainable spatial branch (Branch B): CoordConv + CBAM residual pyramid."""
+"""Trainable spatial branch (Branch B): configurable CoordConv + CBAM residual pyramid."""
 
 import torch
 import torch.nn as nn
@@ -30,6 +30,16 @@ class CoordConv2d(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.conv(torch.cat((x, self._coords(x)), dim=1))
+
+
+def _make_conv(in_channels: int, out_channels: int, kernel_size: int,
+               stride: int = 1, padding: int = 0, bias: bool = False,
+               use_coordconv: bool = True) -> nn.Module:
+    if use_coordconv:
+        return CoordConv2d(in_channels, out_channels, kernel_size,
+                           stride=stride, padding=padding, bias=bias)
+    return nn.Conv2d(in_channels, out_channels, kernel_size,
+                     stride=stride, padding=padding, bias=bias)
 
 
 class ChannelAttention(nn.Module):
@@ -72,16 +82,17 @@ class CBAM(nn.Module):
 
 
 class CoordConvBlock(nn.Module):
-    """Residual block: CoordConv-BN-GELU-CoordConv-BN-CBAM (+ projected skip) -> GELU."""
+    """Residual block: (Coord)Conv-BN-GELU-(Coord)Conv-BN-(CBAM) (+ projected skip) -> GELU."""
 
-    def __init__(self, in_ch: int, out_ch: int, stride: int = 2):
+    def __init__(self, in_ch: int, out_ch: int, stride: int = 2,
+                 use_coordconv: bool = True, use_cbam: bool = True):
         super().__init__()
-        self.conv1 = CoordConv2d(in_ch, out_ch, 3, stride=stride, padding=1)
+        self.conv1 = _make_conv(in_ch, out_ch, 3, stride=stride, padding=1, use_coordconv=use_coordconv)
         self.bn1 = nn.BatchNorm2d(out_ch)
         self.act1 = nn.GELU()
-        self.conv2 = CoordConv2d(out_ch, out_ch, 3, stride=1, padding=1)
+        self.conv2 = _make_conv(out_ch, out_ch, 3, stride=1, padding=1, use_coordconv=use_coordconv)
         self.bn2 = nn.BatchNorm2d(out_ch)
-        self.cbam = CBAM(out_ch)
+        self.cbam = CBAM(out_ch) if use_cbam else nn.Identity()
 
         if stride != 1 or in_ch != out_ch:
             self.skip = nn.Sequential(
@@ -123,33 +134,45 @@ class MultiLayerPatchFusion(nn.Module):
 
 
 class SpatialPyramidBranch(nn.Module):
-    """Multi-scale CoordConv + CBAM spatial adapter over frozen ViT patch grids.
+    """Multi-scale (Coord)Conv + (CBAM) spatial adapter over frozen ViT patch grids.
 
     Input : ``(B, in_dim, H, W)`` (single layer) or ``(B, K, in_dim, H, W)`` (multi-layer).
     Output: L2-normalised ``(B, embed_dim)`` FP32 embedding.
+
+    When ``pyramid_scales == 2`` (default), Stage 1 operates at full grid ``H x W`` and Stage 2
+    downsamples (`stride=2`) to ``H/2 x W/2`` for multi-scale part layout. When ``pyramid_scales == 1``
+    (single-scale ablation), Stage 2 uses ``stride=1`` to keep identical 2-block depth and head width
+    without multi-scale spatial downsampling.
     """
 
     def __init__(self, in_dim: int = 1152, embed_dim: int = 1152, width: int = 256,
-                 token_dropout: float = 0.15, head_dropout: float = 0.4, num_layers: int = 1):
+                 token_dropout: float = 0.15, head_dropout: float = 0.4, num_layers: int = 1,
+                 use_coordconv: bool = True, use_cbam: bool = True, pyramid_scales: int = 2):
         super().__init__()
+        if pyramid_scales not in (1, 2):
+            raise ValueError(f"pyramid_scales must be 1 or 2, got {pyramid_scales!r}")
         self.num_layers = num_layers
+        self.use_coordconv = use_coordconv
+        self.use_cbam = use_cbam
+        self.pyramid_scales = pyramid_scales
+
         self.layer_fusion = MultiLayerPatchFusion(in_dim, num_layers) if num_layers > 1 else None
         self.token_drop = nn.Dropout2d(token_dropout) if token_dropout > 0 else nn.Identity()
-        # Stem: compress patch tokens -> width with explicit (x, y, r) coordinates at full 24x24 grid.
         self.stem = nn.Sequential(
-            CoordConv2d(in_dim, width, kernel_size=1, stride=1, padding=0),
+            _make_conv(in_dim, width, kernel_size=1, stride=1, padding=0, use_coordconv=use_coordconv),
             nn.BatchNorm2d(width),
             nn.GELU(),
-            CBAM(width),
+            CBAM(width) if use_cbam else nn.Identity(),
         )
-        # Scale 1 (24x24): fine local bird parts (bill, eye-ring, throat, wing bars).
-        self.stage1 = CoordConvBlock(width, width, stride=1)
-        # Scale 2 (12x12): mid-scale part geometry & plumage layout.
-        self.stage2 = CoordConvBlock(width, width, stride=2)
+        self.stage1 = CoordConvBlock(width, width, stride=1,
+                                     use_coordconv=use_coordconv, use_cbam=use_cbam)
+        stage2_stride = 2 if pyramid_scales == 2 else 1
+        self.stage2 = CoordConvBlock(width, width, stride=stage2_stride,
+                                     use_coordconv=use_coordconv, use_cbam=use_cbam)
 
         self.avg_pool = nn.AdaptiveAvgPool2d(1)
         self.max_pool = nn.AdaptiveMaxPool2d(1)
-        feat_dim = width * 4  # concatenated (avg + max) from 24x24 and 12x12 scales
+        feat_dim = width * 4  # concatenated (avg + max) from stage1 and stage2
         self.norm = nn.LayerNorm(feat_dim)
         self.dropout = nn.Dropout(head_dropout)
         self.proj = nn.Linear(feat_dim, embed_dim)

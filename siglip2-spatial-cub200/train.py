@@ -1,4 +1,4 @@
-"""Train the Dual-Stream SigLIP 2 model on CUB-200-2011 with held-out validation & Drive auto-resume."""
+"""Train the Dual-Stream SigLIP 2 model with held-out unsmoothed val_loss selection & Drive auto-resume."""
 
 import csv
 import math
@@ -6,7 +6,7 @@ import os
 import random
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Tuple
 
 import numpy as np
@@ -31,9 +31,10 @@ from model import DualStreamSigLIP2
 METRIC_FIELDS = [
     "epoch", "train_loss", "train_acc",
     "val_loss", "val_top1", "val_top5",
-    "alpha", "scale", "lr_branch", "lr_alpha", "epoch_time_s", "layer_weights",
+    "alpha", "scale", "lr_branch", "lr_alpha", "epoch_time_s", "layer_weights", "peak_vram_gb",
 ]
 
+# Every architectural, fusion, data-split, and hyperparameter switch (excluding auto-detected embed_dim).
 STRUCTURAL_KEYS = (
     "dataset",
     "model_id",
@@ -42,6 +43,11 @@ STRUCTURAL_KEYS = (
     "token_dropout",
     "branch_dropout",
     "multilayer_fusion",
+    "use_coordconv",
+    "use_cbam",
+    "pyramid_scales",
+    "fusion_mode",
+    "alpha_init",
     "canonical_class_names",
     "learn_prototypes",
     "val_fraction",
@@ -59,6 +65,11 @@ STRUCTURAL_KEYS = (
 
 LEGACY_STRUCTURAL_DEFAULTS = {
     "canonical_class_names": False,
+    "use_coordconv": True,
+    "use_cbam": True,
+    "pyramid_scales": 2,
+    "fusion_mode": "scalar",
+    "alpha_init": 0.05,
     "lr_proto": 1e-4,
 }
 
@@ -91,7 +102,7 @@ def load_checkpoint(path: str):
 
 
 def is_checkpoint_compatible(meta: dict, cfg: Config) -> Tuple[bool, str]:
-    """Return ``(compatible, reason)`` checking arch_version and structural config switches."""
+    """Return ``(compatible, reason)`` checking arch_version and all structural/HP switches."""
     ckpt_ver = meta.get("arch_version")
     if ckpt_ver != ARCH_VERSION:
         return False, f"arch_version={ckpt_ver!r} -> {ARCH_VERSION!r}"
@@ -176,7 +187,8 @@ def fmt_layers(model: DualStreamSigLIP2) -> str:
     return "|".join(f"{w:.4f}" for w in lw) if lw is not None else ""
 
 
-def _model_payload(epoch: int, model: DualStreamSigLIP2, class_names, val_res: dict, cfg: Config) -> dict:
+def _model_payload(epoch: int, model: DualStreamSigLIP2, class_names,
+                   val_res: dict, cfg_dict: dict, peak_vram_gb: float) -> dict:
     return {
         "arch_version": ARCH_VERSION,
         "epoch": epoch,
@@ -186,7 +198,8 @@ def _model_payload(epoch: int, model: DualStreamSigLIP2, class_names, val_res: d
         "val_top1": val_res["top1"],
         "val_top5": val_res["top5"],
         "val_loss": val_res["loss"],
-        "config": asdict(cfg),
+        "peak_vram_gb": peak_vram_gb,
+        "config": cfg_dict,
     }
 
 
@@ -242,16 +255,23 @@ def main() -> None:
         cfg.model_id, class_names, embed_dim=cfg.embed_dim, device=str(device),
         branch_width=cfg.branch_width, token_dropout=cfg.token_dropout,
         branch_dropout=cfg.branch_dropout, multilayer_fusion=cfg.multilayer_fusion,
-        learn_prototypes=cfg.learn_prototypes, dataset=cfg.dataset,
+        use_coordconv=cfg.use_coordconv, use_cbam=cfg.use_cbam,
+        pyramid_scales=cfg.pyramid_scales, fusion_mode=cfg.fusion_mode,
+        alpha_init=cfg.alpha_init, learn_prototypes=cfg.learn_prototypes,
+        dataset=cfg.dataset,
     )
+    cfg_dict = asdict(replace(cfg, embed_dim=model.embed_dim))
+
     trainable_params = model.trainable_parameters()
     n_train = sum(p.numel() for p in trainable_params)
     n_frozen = sum(p.numel() for p in model.vision_model.parameters())
     print(f"[model] {ARCH_VERSION} | trainable={n_train:,} frozen={n_frozen:,} "
           f"({100.0 * n_train / (n_train + n_frozen):.2f}% trainable) | "
-          f"layers={model.selected_layers} | width={cfg.branch_width} | "
-          f"lr={cfg.lr_branch:.1e} wd={cfg.weight_decay:g} drop={cfg.token_dropout:g}/{cfg.branch_dropout:g} | "
-          f"learn_prototypes={cfg.learn_prototypes} | seed={cfg.seed}")
+          f"fusion={cfg.fusion_mode}(alpha0={cfg.alpha_init:g}) | "
+          f"coordconv={cfg.use_coordconv} cbam={cfg.use_cbam} scales={cfg.pyramid_scales} | "
+          f"width={cfg.branch_width} lr={cfg.lr_branch:.1e} wd={cfg.weight_decay:g} "
+          f"drop={cfg.token_dropout:g}/{cfg.branch_dropout:g} | proto={cfg.learn_prototypes} | seed={cfg.seed}")
+    print(f"[loss] train label_smoothing={cfg.label_smoothing:g} | val_loss label_smoothing=0.0 (unsmoothed true NLL)")
 
     param_groups = [
         {"params": model.branch_parameters(), "lr": cfg.lr_branch, "weight_decay": cfg.weight_decay},
@@ -261,7 +281,8 @@ def main() -> None:
         param_groups.append({"params": [model.proto_delta], "lr": cfg.lr_proto, "weight_decay": cfg.weight_decay})
     optimizer = torch.optim.AdamW(param_groups)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cfg.epochs, eta_min=1e-6)
-    criterion = nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing)
+    train_criterion = nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing)
+    val_criterion = nn.CrossEntropyLoss(label_smoothing=0.0)
     scaler = torch.amp.GradScaler("cuda", enabled=use_cuda)
 
     # ---- Frozen validation feature cache ----
@@ -273,6 +294,7 @@ def main() -> None:
           f"patches={tuple(val_cache[1].shape)} ({grid_gib:.2f} GiB on {grid_dev}) cached in {time.time() - t_cache:.1f}s")
 
     # ---- Resume or fresh start ----
+    max_peak_vram_gb = 0.0
     if ckpt is not None:
         model.load_trainable_state_dict(ckpt["model"])
         optimizer.load_state_dict(ckpt["optimizer"])
@@ -287,6 +309,7 @@ def main() -> None:
         scaler.load_state_dict(ckpt["scaler"])
         best_val_top1 = float(ckpt["best_val_top1"])
         best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
+        max_peak_vram_gb = float(ckpt.get("peak_vram_gb", 0.0))
         if os.path.isfile(best_path):  # guard against a crash between best/latest saves
             best_meta = load_checkpoint(best_path)
             b_top1 = float(best_meta.get("val_top1", -1.0))
@@ -296,7 +319,7 @@ def main() -> None:
         truncate_metrics(metrics_path, last_epoch=int(ckpt["epoch"]))
         del ckpt
         print(f"[resume] continuing at epoch {start_epoch}/{cfg.epochs} | "
-              f"alpha={model.alpha.item():.4f} scale={model.logit_scale().item():.2f}")
+              f"alpha={model.alpha_summary():.4f} scale={model.logit_scale().item():.2f}")
     else:
         best_val_top1 = -1.0
         best_val_loss = float("inf")
@@ -304,7 +327,7 @@ def main() -> None:
         print("[epoch 0] Baseline evaluation on held-out val split: frozen SigLIP 2 zero-shot (alpha = 0.0)")
         t0 = time.time()
         base = run_evaluation(model, val_loader, device, force_zero_alpha=True,
-                              criterion=criterion, desc="Epoch 0 val baseline", vision_cache=val_cache)
+                              criterion=val_criterion, desc="Epoch 0 val baseline", vision_cache=val_cache)
         print(f"[epoch 0] val_loss={base['loss']:.4f} val_top1={base['top1']:.2f}% "
               f"val_top5={base['top5']:.2f}% ({base['num_images']} val images)")
         append_metrics(metrics_path, {
@@ -312,6 +335,7 @@ def main() -> None:
             "val_top1": fmt(base["top1"]), "val_top5": fmt(base["top5"]), "alpha": fmt(0.0),
             "scale": fmt(model.logit_scale().item()), "lr_branch": "", "lr_alpha": "",
             "epoch_time_s": fmt(time.time() - t0, 1), "layer_weights": fmt_layers(model),
+            "peak_vram_gb": "",
         })
 
     # ---- Training loop ----
@@ -337,7 +361,7 @@ def main() -> None:
 
             window = min(accum, num_batches - (i // accum) * accum)  # handles last partial window
             logits = model(images)  # FP32 logits (AMP handled inside the model)
-            loss = criterion(logits, labels)
+            loss = train_criterion(logits, labels)
             scaler.scale(loss / window).backward()
 
             if (i + 1) % accum == 0 or (i + 1) == num_batches:
@@ -354,37 +378,39 @@ def main() -> None:
             if (i + 1) % 25 == 0 or (i + 1) == num_batches:
                 pbar.set_postfix(loss=f"{loss_sum.item() / seen:.4f}",
                                  acc=f"{100.0 * correct.item() / seen:.1f}",
-                                 alpha=f"{model.alpha.item():.3f}")
+                                 alpha=f"{model.alpha_summary():.3f}")
 
         scheduler.step()
         train_loss = loss_sum.item() / seen
         train_acc = 100.0 * correct.item() / seen
 
-        val_res = run_evaluation(model, val_loader, device, criterion=criterion,
+        val_res = run_evaluation(model, val_loader, device, criterion=val_criterion,
                                  desc=f"Val {epoch}", vision_cache=val_cache)
         epoch_time = time.time() - t0
-        alpha_v = model.alpha.item()
+        alpha_v = model.alpha_summary()
         scale_v = model.logit_scale().item()
         lw = model.layer_weights()
         lw_note = f" w={[round(w, 3) for w in lw]}" if lw is not None else ""
-        peak = f" | peak VRAM {torch.cuda.max_memory_allocated(device) / 2**30:.2f} GB" if use_cuda else ""
+        epoch_peak_gb = torch.cuda.max_memory_allocated(device) / (2 ** 30) if use_cuda else 0.0
+        max_peak_vram_gb = max(max_peak_vram_gb, epoch_peak_gb)
+        peak = f" | peak VRAM {epoch_peak_gb:.2f} GB" if use_cuda else ""
         print(f"[epoch {epoch}/{cfg.epochs}] train_loss={train_loss:.4f} train_acc={train_acc:.2f}% | "
               f"val_loss={val_res['loss']:.4f} val_top1={val_res['top1']:.2f}% val_top5={val_res['top5']:.2f}% | "
               f"alpha={alpha_v:.4f} scale={scale_v:.2f}{lw_note} | {epoch_time:.0f}s{peak}")
 
-        # 1) best model selected strictly on lowest validation loss (tie-break: higher val Top-1)
+        # 1) best model selected strictly on lowest unsmoothed validation NLL (tie-break: higher val Top-1)
         improved = (val_res["loss"] < best_val_loss) or (
             val_res["loss"] == best_val_loss and val_res["top1"] > best_val_top1
         )
         if improved:
             best_val_loss = val_res["loss"]
             best_val_top1 = val_res["top1"]
-            atomic_save(_model_payload(epoch, model, class_names, val_res, cfg), best_path)
+            atomic_save(_model_payload(epoch, model, class_names, val_res, cfg_dict, max_peak_vram_gb), best_path)
             print(f"[best] new lowest val_loss {best_val_loss:.4f} (val Top-1 {best_val_top1:.2f}%) -> {best_path}")
 
         # 2) final-epoch model snapshot (so evaluate.py reports both best-val and final-epoch test accuracy)
         if epoch == cfg.epochs:
-            atomic_save(_model_payload(epoch, model, class_names, val_res, cfg), last_path)
+            atomic_save(_model_payload(epoch, model, class_names, val_res, cfg_dict, max_peak_vram_gb), last_path)
 
         # 3) metrics row (rows beyond the last checkpoint are dropped on resume)
         append_metrics(metrics_path, {
@@ -392,7 +418,7 @@ def main() -> None:
             "val_loss": fmt(val_res["loss"]), "val_top1": fmt(val_res["top1"]), "val_top5": fmt(val_res["top5"]),
             "alpha": fmt(alpha_v), "scale": fmt(scale_v), "lr_branch": f"{lr_branch:.3e}",
             "lr_alpha": f"{lr_alpha:.3e}", "epoch_time_s": fmt(epoch_time, 1),
-            "layer_weights": fmt_layers(model),
+            "layer_weights": fmt_layers(model), "peak_vram_gb": fmt(epoch_peak_gb, 2) if use_cuda else "",
         })
 
         # 4) resumable training checkpoint (never includes frozen SigLIP 2 weights)
@@ -405,11 +431,13 @@ def main() -> None:
             "scaler": scaler.state_dict(),
             "best_val_top1": best_val_top1,
             "best_val_loss": best_val_loss,
-            "config": asdict(cfg),
+            "peak_vram_gb": max_peak_vram_gb,
+            "config": cfg_dict,
         }, latest_path)
 
+    vram_done = f" | Peak VRAM = {max_peak_vram_gb:.2f} GB" if use_cuda else ""
     print(f"[done] Training complete ({dataset_display_name(cfg.dataset)}). "
-          f"Best val_loss = {best_val_loss:.4f} (val Top-1 = {best_val_top1:.2f}%). "
+          f"Best val_loss = {best_val_loss:.4f} (val Top-1 = {best_val_top1:.2f}%){vram_done}. "
           f"Run evaluate.py for the official {n_te:,}-image test benchmark.")
 
 

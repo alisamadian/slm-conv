@@ -368,6 +368,14 @@ def main() -> None:
     _atomic_write_text(report, summary_path)
     print(f"[saved] summary written to {summary_path}")
 
+    if getattr(cfg, "run_baselines", False):
+        del model
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+        import baselines
+        print("\n[baselines] Running same-backbone frozen-VLM baseline suite (Table A3 / B1)...")
+        baselines.main()
+
 
 if __name__ == "__main__":
     main()

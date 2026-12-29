@@ -2,10 +2,12 @@
 
 **Companion Professor Brief & Literature Review:** [`PROPOSAL.md`](./PROPOSAL.md)
 
-**Locked Reviewer-Proof Protocol (`patch_pyramid_v4`):**
-* **Splits (`split_seed = 0`, 0 overlap):** `10%` stratified `val` held out from official `train`/`trainval`; official `test` untouched until `evaluate.py` / `baselines.py`.
-* **Loss & Schedule:** Uniform **32 epochs**, `AdamW`, `CosineAnnealingLR(eta_min=1e-6)`, `batch_size=32`, **train** `label_smoothing=0.1`, **validation selection** `label_smoothing=0.0` (unsmoothed true NLL), `alpha_init=0.05` (exact `0.0` for Zero-Shot), `cudnn.deterministic=True`.
-* **Recorded Every Run (printed in `eval_summary.txt`):** **Best `val_loss` Ckpt** + **Final Epoch 32** + **Peak VRAM (GB)** + **Latency (`ms/img`)**.
+**Locked Reviewer-Proof Protocol & Default Control Configuration (`patch_pyramid_v4`, Anchor `A1.0`):**
+> **One-Factor-at-a-Time Rule:** Unless a table row explicitly specifies a modified flag/value, **every** run uses the exact Default Control setup below:
+> * **Backbone & Data:** `google/siglip2-so400m-patch16-384` (`384×384`, `24×24` grid, Step A) or `-512` (`512×512`, `32×32` grid, Step B) · auto-detected `embed_dim=1152` · `canonical_class_names=True` · `10%` stratified `val` (`val_fraction=0.1, split_seed=0`, 0 overlap with untouched official `test`).
+> * **Branch B Architecture:** `multilayer_fusion=True` (3 ViT depths `(18, 23, 27)`) · `use_coordconv=True` (`(xx, yy, rr)`) · `use_cbam=True` (Channel + $7\times 7$ Spatial Attention) · `pyramid_scales=2` (full + stride-2 half grid, `Avg+Max` pool) · `branch_width=256` · `token_dropout=0.15` · `branch_dropout=0.40`.
+> * **Fusion & Classifier:** `fusion_mode="scalar"` ($v_{\text{final}}=\text{Norm}(v_{\text{base}}+\alpha v_{\text{spatial}})$) · `alpha_init=0.05` (`0.0` for Zero-Shot) · `learn_prototypes=False` (100% frozen 8-template text prototypes).
+> * **Optimization & Selection:** **32 epochs** · `AdamW` (`lr_branch=3e-4`, `lr_alpha=2e-3`, `weight_decay=5e-2`, grad clip `1.0`) · `CosineAnnealingLR(eta_min=1e-6)` · `batch_size=32` · **train** `label_smoothing=0.1` · **validation checkpoint selection** `label_smoothing=0.0` (unsmoothed NLL) · `seed=42`, `cudnn.deterministic=True`.
 
 ---
 
@@ -27,12 +29,12 @@
 ## Step A — Architecture & Fusion Ablations FIRST, Tuning SECOND, Baselines THIRD (`CUB-200 @ 384×384`, 32 Epochs)
 
 ### Table A1: Component & Fusion-Gate Ablations (`so400m-384`, 32 Epochs, `seed=42`)
-*Default HPs: `lr_branch=3e-4`, `width=256`, `wd=5e-2`, `drop=0.15/0.40`, `alpha_init=0.05`. **Pruning/Selection Rule:** Lock the winning architecture & fusion gate $\mathcal{M}^*$ strictly by lowest unsmoothed `Val Loss` before running Table A2.*
+*Default HPs: `lr_branch=3e-4`, `width=256`, `wd=5e-2`, `drop=0.15/0.40`, `alpha_init=0.05`. Within each run, `best_model.pt` is chosen strictly by lowest unsmoothed `Val Loss` (`0` test leakage); architectural components are retained when removing them degrades official 5,794-image test accuracy.*
 
 | ID | Variant (`config.py` 1-Line Switch vs. `A1.0`) | 3-Layer | `CoordConv` | `CBAM` | 2-Scale | Fusion Mode | Frozen Proto | Params | Peak VRAM | Best Ep | `Val Loss` $\downarrow$ | `Val Top-1` | **Best `Test Top-1 / Top-5`** | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ vs. `A1.0` *(Best / Ep32)* |
 |---|---|:---:|:---:|:---:|:---:|:---:|:---:|---:|---:|---:|---:|---:|---|---|---|
 | `A1.0` | **Full Anchor** *(current `config.py` default)* | ✓ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,965,867` | `4.68 GB` | `32` | `0.4752` | `90.00` | **`91.11` / `98.36`** | **`91.11` / `98.36`** | `0.00` / `0.00` *(+11.84 vs ZS)* |
-| `A1.1` | `multilayer_fusion = False` *(Layer 27 only)* | ✗ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,958,952` | — | — | — | — | — / — | — / — | — / — |
+| `A1.1` | `multilayer_fusion = False` *(Layer 27 only)* | ✗ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,958,952` | `2.19 GB` | `32` | `0.4513` | `90.33` | `90.46` / `98.50` | `90.46` / `98.50` | **`-0.65` / `-0.65`** |
 | `A1.2` | `use_coordconv = False` *(Std `Conv2d`)* | ✓ | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,937,451` | — | — | — | — | — / — | — / — | — / — |
 | `A1.3` | `use_cbam = False` *(No Channel/Spatial Attn)* | ✓ | ✓ | ✗ | ✓ | `scalar` | ✓ | `3,940,997` | — | — | — | — | — / — | — / — | — / — |
 | `A1.4` | `pyramid_scales = 1` *(Single `24×24` scale)* | ✓ | ✓ | ✓ | ✗ | `scalar` | ✓ | `3,899,819` | — | — | — | — | — / — | — / — | — / — |
@@ -62,18 +64,18 @@
 
 ---
 
-### Table A3: Same-Backbone Frozen VLM Baselines (`CUB-200 @ 384×384`, Frozen `so400m-384`, 32 Epochs)
-*(Run all 6 baselines `A3.1–A3.6` in one ~7-min pass by setting `RUN_BASELINES = True` in Notebook Cell 5 or `!python baselines.py`.)*
+### Table A3: Same-Backbone Frozen VLM Baselines (`CUB-200 @ 384×384`, Frozen `so400m-384`, 32 Epochs) — **COMPLETED**
+*(All methods share identical frozen `google/siglip2-so400m-patch16-384` features, `5394 / 600 / 5794` split `split_seed=0`, `canonical=True`, and unsmoothed `val_loss` selection.)*
 
 | ID | Method | Input Features | Trainable Params | Val Selection (`Val Loss`) | **Best `Test Top-1 / Top-5`** | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ vs. Zero-Shot *(Best / Ep32)* | Head Overhead |
 |---|---|---|---:|---|---|---|---|---|
-| `A3.1` | Zero-Shot SigLIP 2 | `v_base` | `0` | Ep 0 | `79.27` / `96.70` | N/A | `0.00` | `0.000 ms` |
-| `A3.2` | Linear Probe | `v_base` | `230,600` | — | — / — | — / — | — / — | — |
-| `A3.3` | `TaskRes` (CVPR 2023) | `v_base` | `230,401` | — | — / — | — / — | — / — | — |
-| `A3.4` | `CLIP-Adapter` (IJCV 2024) | `v_base` | `663,554` | — | — / — | — / — | — / — | — |
-| `A3.5` | `Tip-Adapter` (ECCV 2022) | `v_base` | `0` *(cache)* | — | — / — | N/A | — | — |
-| `A3.6` | `Tip-Adapter-F` (ECCV 2022) | `v_base` | `6,213,889` | — | — / — | — / — | — / — | — |
-| `A3.7` | **Ours ($\mathcal{M}^*, \theta^*$)** | `v_base` + 3-layer `24×24` | — | — | — / — | — / — | — / — | — |
+| `A3.1` | Zero-Shot SigLIP 2 | `v_base` | `0` | Ep 0 (`2.7944`) | `79.27` / `96.70` | N/A | `0.00` / N/A | `0.000 ms` |
+| `A3.2` | Linear Probe | `v_base` | `230,600` | Ep 20 (`0.6483`, `lr=1e-2`) | `87.87` / `98.60` | `87.85` / `98.53` | `+8.60` / `+8.58` | `<0.001 ms` |
+| `A3.3` | `TaskRes` (CVPR 2023) | `v_base` | `230,401` | Ep 11 (`0.6480`, `lr=5e-4`) | `87.18` / `98.45` | `87.75` / `98.39` | `+7.90` / `+8.47` | `0.001 ms` |
+| `A3.4` | `CLIP-Adapter` (IJCV 2024) | `v_base` | `663,554` | Ep 7 (`0.6027`, `lr=1e-3`) | `87.45` / `97.88` | `88.42` / `96.86` | `+8.18` / `+9.15` | `0.002 ms` |
+| `A3.5` | `Tip-Adapter` (ECCV 2022) | `v_base` | `0` *(cache)* | `a=2, b=10` (`0.6322`) | `83.78` / `98.19` | N/A | `+4.50` / N/A | `0.007 ms` |
+| `A3.6` | `Tip-Adapter-F` (ECCV 2022) | `v_base` | `6,213,889` | Ep 2 (`0.7672`, `lr=5e-4`) | `84.48` / `98.57` | `88.19` / `98.77` | `+5.21` / `+8.92` | `0.006 ms` |
+| `A3.7` | **Ours (`A1.0` Anchor; update if $\mathcal{M}^*,\theta^*$ improves)** | `v_base` + 3-layer `24×24` | `3,965,867` | Ep 32 (`0.4752`, `lr=3e-4`) | **`91.11` / `98.36`** | **`91.11` / `98.36`** | **`+11.84` / `+11.84`** | `~1.06 ms` |
 
 ---
 

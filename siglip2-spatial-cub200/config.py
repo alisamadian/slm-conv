@@ -62,12 +62,12 @@ class Config:
     val_fraction: float = 0.1
     split_seed: int = 0
 
-    # Spatial Branch B & Fusion Ablation Switches (currently set to Run A1.1: w/o Multi-Layer Fusion)
+    # Spatial Branch B & Fusion Ablation Switches (currently set to Run A1.2: w/o CoordConv)
     branch_width: int = 256
     token_dropout: float = 0.15
     branch_dropout: float = 0.4
-    multilayer_fusion: bool = False      # A1.1 ablation: final ViT layer (27,) only vs 3 depths
-    use_coordconv: bool = True           # append normalized (xx, yy, rr) spatial coordinates to convs
+    multilayer_fusion: bool = True       # fuse 3 relative ViT depths (18, 23, 27) via softmax weights
+    use_coordconv: bool = False          # A1.2 ablation: standard Conv2d vs CoordConv2d (xx, yy, rr)
     use_cbam: bool = True                # apply Channel + 7x7 Spatial Attention in stem and blocks
     pyramid_scales: int = 2              # 2 = multi-scale (HxW + H/2xW/2); 1 = single-scale (HxW only)
     fusion_mode: str = "scalar"          # "scalar" | "channel" (LayerScale R^D) | "dynamic" (per-image MLP)
@@ -88,6 +88,7 @@ class Config:
     # System
     num_workers: int = 2
     seed: int = 42
+    run_baselines: bool = False          # Table A3 (384px) done; flip True at 512px for Table B1 baselines
 
     def __post_init__(self) -> None:
         if self.dataset not in DATASET_SPECS:

@@ -40,12 +40,12 @@ def dataset_display_name(dataset: str) -> str:
 
 @dataclass
 class Config:
-    # Active benchmark: "cars" | "aircraft" | "cub200"
-    dataset: str = "cars"
+    # Active benchmark: "cub200" | "aircraft" | "cars"  (currently set to Run A1.0 anchor)
+    dataset: str = "cub200"
 
-    # Frozen Branch A (SigLIP 2)
-    model_id: str = "google/siglip2-so400m-patch16-512"
-    image_size: int = 512
+    # Frozen Branch A (SigLIP 2: 384px for Step A sweep/ablations, 512px for Step B Big Three)
+    model_id: str = "google/siglip2-so400m-patch16-384"
+    image_size: int = 384
     embed_dim: int = 1152
     num_classes: int = 0  # auto-filled from DATASET_SPECS[dataset] when 0
 
@@ -64,13 +64,14 @@ class Config:
     branch_width: int = 256
     token_dropout: float = 0.15
     branch_dropout: float = 0.4
-    multilayer_fusion: bool = True   # fuse 3 ViT depths (e.g. layers 18, 23, 27) via learned softmax weights
-    learn_prototypes: bool = False   # optional zero-init residual on text prototypes for ablations
+    multilayer_fusion: bool = True       # fuse 3 ViT depths (e.g. layers 18, 23, 27) via learned softmax weights
+    canonical_class_names: bool = True   # universal full <Parent/Make + Subtype/Species> names from metadata
+    learn_prototypes: bool = False       # optional zero-init residual on text prototypes for ablations
 
     # Optimisation (held identical across all datasets for clean cross-dataset comparison)
     batch_size: int = 32
     grad_accum_steps: int = 1  # effective batch size 32
-    epochs: int = 25
+    epochs: int = 32
     lr_branch: float = 3e-4
     lr_alpha: float = 2e-3  # smooth residual growth for alpha, logit_scale, and layer weights
     lr_proto: float = 1e-4  # used only when learn_prototypes=True

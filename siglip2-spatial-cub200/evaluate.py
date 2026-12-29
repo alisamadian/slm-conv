@@ -275,13 +275,14 @@ def main() -> None:
     token_dropout = float(saved_cfg.get("token_dropout", cfg.token_dropout))
     branch_dropout = float(saved_cfg.get("branch_dropout", cfg.branch_dropout))
     multilayer_fusion = bool(saved_cfg.get("multilayer_fusion", False))
+    canonical_names = bool(saved_cfg.get("canonical_class_names", False))
     learn_prototypes = bool(saved_cfg.get("learn_prototypes", cfg.learn_prototypes))
 
     cfg.dataset = dataset_name
     cfg.image_size = image_size  # always evaluate checkpoint at its native training resolution
     ensure_dataset(cfg)
     n_tr, n_va, n_te = check_no_leakage(cfg)
-    class_names = load_class_names(cfg.data_dir, dataset=dataset_name)
+    class_names = load_class_names(cfg.data_dir, dataset=dataset_name, canonical=canonical_names)
     test_loader = build_dataloader(cfg, split="test")
 
     model = DualStreamSigLIP2(
@@ -298,8 +299,13 @@ def main() -> None:
     last_path = os.path.join(cfg.drive_save_dir, LAST_MODEL)
     if os.path.isfile(last_path):
         cand = torch.load(last_path, map_location="cpu", weights_only=False)
+        cand_cfg = cand.get("config", {})
         if (cand.get("arch_version") == ARCH_VERSION
-                and bool(cand.get("config", {}).get("multilayer_fusion", False)) == multilayer_fusion):
+                and cand_cfg.get("dataset", dataset_name) == dataset_name
+                and cand_cfg.get("model_id", model_id) == model_id
+                and int(cand_cfg.get("branch_width", branch_width)) == branch_width
+                and bool(cand_cfg.get("multilayer_fusion", False)) == multilayer_fusion
+                and bool(cand_cfg.get("learn_prototypes", False)) == learn_prototypes):
             last_ckpt = cand
 
     results = _benchmark_test_set(
@@ -315,10 +321,10 @@ def main() -> None:
     val_loss = ckpt.get("val_loss")
     val_top1 = ckpt.get("val_top1")
     val_parts = []
-    if val_loss is not None:
-        val_parts.append(f"val_loss {val_loss:.4f}")
-    if val_top1 is not None:
-        val_parts.append(f"val Top-1 {val_top1:.2f}%")
+    if val_loss is not None and not math.isnan(float(val_loss)):
+        val_parts.append(f"val_loss {float(val_loss):.4f}")
+    if val_top1 is not None and not math.isnan(float(val_top1)):
+        val_parts.append(f"val Top-1 {float(val_top1):.2f}%")
     val_note = f" ({', '.join(val_parts)})" if val_parts else ""
 
     lw = model.layer_weights()
@@ -353,10 +359,19 @@ def main() -> None:
     if "last" in results:
         last = results["last"]
         rows.append(f" Final-epoch Top-1 gain     : {last['top1'] - base['top1']:+.2f} pts")
+    lr_b = saved_cfg.get("lr_branch", cfg.lr_branch)
+    wd_v = saved_cfg.get("weight_decay", cfg.weight_decay)
+    ep_cfg = saved_cfg.get("epochs", cfg.epochs)
+    seed_v = saved_cfg.get("seed", cfg.seed)
+    hp_line = (f" Hyperparameters            : epochs={ep_cfg} | width={branch_width} | lr={lr_b:.1e} | "
+               f"wd={wd_v:g} | drop={token_dropout:g}/{branch_dropout:g} | seed={seed_v}")
+
     rows.extend([
         f" Learned alpha (best ckpt)  : {model.alpha.item():.4f}",
         f" Learned logit scale        : {model.logit_scale().item():.3f}",
         fusion_line,
+        hp_line,
+        f" Canonical class names      : {canonical_names}",
         f" Learnable prototypes       : {learn_prototypes}",
         f" Trainable parameters       : {trainable:,}",
         f" Frozen parameters (vision) : {frozen:,}",

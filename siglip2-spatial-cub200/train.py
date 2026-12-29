@@ -39,11 +39,28 @@ STRUCTURAL_KEYS = (
     "model_id",
     "image_size",
     "branch_width",
+    "token_dropout",
+    "branch_dropout",
     "multilayer_fusion",
+    "canonical_class_names",
     "learn_prototypes",
     "val_fraction",
     "split_seed",
+    "batch_size",
+    "grad_accum_steps",
+    "epochs",
+    "lr_branch",
+    "lr_alpha",
+    "lr_proto",
+    "weight_decay",
+    "label_smoothing",
+    "seed",
 )
+
+LEGACY_STRUCTURAL_DEFAULTS = {
+    "canonical_class_names": False,
+    "lr_proto": 1e-4,
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -80,7 +97,7 @@ def is_checkpoint_compatible(meta: dict, cfg: Config) -> Tuple[bool, str]:
         return False, f"arch_version={ckpt_ver!r} -> {ARCH_VERSION!r}"
     saved_cfg = meta.get("config", {})
     for key in STRUCTURAL_KEYS:
-        old_val = saved_cfg.get(key)
+        old_val = saved_cfg.get(key, LEGACY_STRUCTURAL_DEFAULTS.get(key))
         new_val = getattr(cfg, key)
         if old_val != new_val:
             return False, f"{key}={old_val!r} -> {new_val!r}"
@@ -211,13 +228,14 @@ def main() -> None:
     # ---- Data (train + held-out val ONLY; official test is never loaded here) ----
     ensure_dataset(cfg)
     n_tr, n_va, n_te = check_no_leakage(cfg)
-    class_names = load_class_names(cfg.data_dir, dataset=cfg.dataset)
+    class_names = load_class_names(cfg.data_dir, dataset=cfg.dataset, canonical=cfg.canonical_class_names)
     generator = torch.Generator()
     generator.manual_seed(cfg.seed)
     train_loader = build_dataloader(cfg, split="train", generator=generator)
     val_loader = build_dataloader(cfg, split="val")
     print(f"[data] {dataset_display_name(cfg.dataset)} split verified (0 overlap): train={n_tr} val={n_va} "
-          f"(test={n_te} held out for evaluate.py) | img={cfg.image_size} | batch={cfg.batch_size} x accum={cfg.grad_accum_steps}")
+          f"(test={n_te} held out for evaluate.py) | img={cfg.image_size} | batch={cfg.batch_size} x accum={cfg.grad_accum_steps} "
+          f"| canonical_names={cfg.canonical_class_names}")
 
     # ---- Model ----
     model = DualStreamSigLIP2(
@@ -231,7 +249,9 @@ def main() -> None:
     n_frozen = sum(p.numel() for p in model.vision_model.parameters())
     print(f"[model] {ARCH_VERSION} | trainable={n_train:,} frozen={n_frozen:,} "
           f"({100.0 * n_train / (n_train + n_frozen):.2f}% trainable) | "
-          f"layers={model.selected_layers} | learn_prototypes={cfg.learn_prototypes}")
+          f"layers={model.selected_layers} | width={cfg.branch_width} | "
+          f"lr={cfg.lr_branch:.1e} wd={cfg.weight_decay:g} drop={cfg.token_dropout:g}/{cfg.branch_dropout:g} | "
+          f"learn_prototypes={cfg.learn_prototypes} | seed={cfg.seed}")
 
     param_groups = [
         {"params": model.branch_parameters(), "lr": cfg.lr_branch, "weight_decay": cfg.weight_decay},
@@ -244,7 +264,7 @@ def main() -> None:
     criterion = nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing)
     scaler = torch.amp.GradScaler("cuda", enabled=use_cuda)
 
-    # ---- Frozen validation feature cache (600 images -> ~30s once, <0.3s per epoch) ----
+    # ---- Frozen validation feature cache ----
     t_cache = time.time()
     val_cache = compute_vision_cache(model, val_loader, device, desc="Caching frozen val features")
     grid_dev = val_cache[1].device.type

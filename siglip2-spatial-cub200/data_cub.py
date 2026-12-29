@@ -94,13 +94,24 @@ def _safe_extract(archive: str, dst_dir: str) -> None:
             tar.extractall(dst_real, members=members)
 
 
+def _compose_canonical_name(parent: str, child: str) -> str:
+    """Prepend parent/manufacturer when not already present at the start of child."""
+    p = " ".join(parent.replace("_", " ").split()).strip()
+    c = " ".join(child.replace("_", " ").split()).strip()
+    if not p or c.lower().startswith(p.lower()):
+        return c
+    return f"{p} {c}"
+
+
 def _write_manifest(data_dir: str, class_names: Sequence[str],
-                    records: Sequence[Tuple[str, int, int]]) -> None:
-    """Write CUB-style 4-file manifest atomically (``images.txt`` written last as ready marker).
+                    records: Sequence[Tuple[str, int, int]],
+                    canonical_names: Optional[Sequence[str]] = None) -> None:
+    """Write CUB-style manifest atomically (``images.txt`` written last as ready marker).
 
     ``records`` is a sequence of ``(rel_image_path, zero_indexed_label, is_train)``.
     """
     os.makedirs(data_dir, exist_ok=True)
+    canon = class_names if canonical_names is None else canonical_names
 
     def write_atomic(fname: str, lines: Sequence[str]) -> None:
         dst = os.path.join(data_dir, fname)
@@ -110,6 +121,7 @@ def _write_manifest(data_dir: str, class_names: Sequence[str],
         os.replace(tmp, dst)
 
     write_atomic("classes.txt", [f"{i} {name}" for i, name in enumerate(class_names, 1)])
+    write_atomic("classes_canonical.txt", [f"{i} {name}" for i, name in enumerate(canon, 1)])
     write_atomic("image_class_labels.txt", [f"{i} {y + 1}" for i, (_, y, _) in enumerate(records, 1)])
     write_atomic("train_test_split.txt", [f"{i} {tr}" for i, (_, _, tr) in enumerate(records, 1)])
     # Write images.txt last so an interrupted download is never mistaken for a ready dataset.
@@ -151,8 +163,9 @@ def _unpack_hf_parquet_dataset(
     expected_train: int,
     expected_test: int,
     local_shard_dir: Optional[str] = None,
+    parent_col: Optional[str] = None,
 ) -> None:
-    """Download/read HuggingFace Parquet shards one by one, save raw images, write 4-file manifest."""
+    """Download/read HuggingFace Parquet shards one by one, save raw images, write manifest."""
     import pyarrow.parquet as pq
 
     img_dir = os.path.join(data_dir, "images")
@@ -161,8 +174,11 @@ def _unpack_hf_parquet_dataset(
     os.makedirs(shard_dir, exist_ok=True)
 
     class_names: Optional[List[str]] = None
+    parent_names: Optional[List[str]] = None
+    parent_for_label = {}
     records: List[Tuple[str, int, int]] = []
     n_train = n_test = 0
+    cols = ["image", label_col] + ([parent_col] if parent_col else [])
 
     try:
         for tag, rel_shard, is_train in shard_plan:
@@ -175,13 +191,16 @@ def _unpack_hf_parquet_dataset(
                 _download(url, shard_path)
                 cleanup_shard = True
 
-            table = pq.read_table(shard_path, columns=["image", label_col])
+            table = pq.read_table(shard_path, columns=cols)
             if class_names is None:
                 class_names = _extract_hf_class_names(table.schema, label_col, repo_id if not local_shard_dir else None)
+            if parent_col and parent_names is None:
+                parent_names = _extract_hf_class_names(table.schema, parent_col, repo_id if not local_shard_dir else None)
 
             img_col = table["image"].to_pylist()
             lbl_col = table[label_col].to_pylist()
-            for img_cell, lbl in zip(img_col, lbl_col):
+            par_col = table[parent_col].to_pylist() if parent_col else [None] * len(lbl_col)
+            for img_cell, lbl, par in zip(img_col, lbl_col, par_col):
                 idx = len(records) + 1
                 rel_name = f"{tag}_{idx:05d}.jpg"
                 dst = os.path.join(img_dir, rel_name)
@@ -196,13 +215,15 @@ def _unpack_hf_parquet_dataset(
                     raise RuntimeError(f"Missing image bytes at row {idx} of {rel_shard}")
 
                 y = int(lbl)
+                if parent_names is not None and par is not None and y not in parent_for_label:
+                    parent_for_label[y] = parent_names[int(par)]
                 records.append((rel_name, y, int(is_train)))
                 if is_train == 1:
                     n_train += 1
                 else:
                     n_test += 1
 
-            del table, img_col, lbl_col
+            del table, img_col, lbl_col, par_col
             gc.collect()
             if cleanup_shard and os.path.isfile(shard_path):
                 os.remove(shard_path)
@@ -214,7 +235,11 @@ def _unpack_hf_parquet_dataset(
     if n_train != expected_train or n_test != expected_test:
         raise ValueError(f"Expected {expected_train}/{expected_test} train/test images, got {n_train}/{n_test}")
 
-    _write_manifest(data_dir, class_names, records)
+    canonical_names = (
+        [_compose_canonical_name(parent_for_label.get(i, ""), name) for i, name in enumerate(class_names)]
+        if parent_col else list(class_names)
+    )
+    _write_manifest(data_dir, class_names, records, canonical_names=canonical_names)
 
 
 # --------------------------------------------------------------------------- #
@@ -270,6 +295,17 @@ def _ensure_aircraft_oxford_tarball(data_dir: str) -> None:
     if not os.path.isdir(dst_images):
         shutil.move(os.path.join(raw_data, "images"), dst_images)
 
+    manuf_by_img = {}
+    manuf_path = os.path.join(raw_data, "images_manufacturer_trainval.txt")
+    if os.path.isfile(manuf_path):
+        with open(manuf_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    img_id, mname = line.split(" ", 1)
+                    manuf_by_img[img_id] = mname.strip()
+
+    parent_for_label = {}
     records: List[Tuple[str, int, int]] = []
     for fname, is_train in (("images_variant_trainval.txt", 1), ("images_variant_test.txt", 0)):
         with open(os.path.join(raw_data, fname), "r", encoding="utf-8") as f:
@@ -278,15 +314,20 @@ def _ensure_aircraft_oxford_tarball(data_dir: str) -> None:
                 if not line:
                     continue
                 img_id, variant = line.split(" ", 1)
-                records.append((f"{img_id}.jpg", v2id[variant.strip()], is_train))
+                y = v2id[variant.strip()]
+                if img_id in manuf_by_img and y not in parent_for_label:
+                    parent_for_label[y] = manuf_by_img[img_id]
+                records.append((f"{img_id}.jpg", y, is_train))
 
+    canonical_names = [_compose_canonical_name(parent_for_label.get(i, ""), v) for i, v in enumerate(variants)]
     shutil.rmtree(os.path.join(parent, "fgvc-aircraft-2013b"), ignore_errors=True)
-    _write_manifest(data_dir, variants, records)
+    _write_manifest(data_dir, variants, records, canonical_names=canonical_names)
 
 
 def ensure_aircraft(data_dir: str) -> None:
     """Prepare FGVC-Aircraft (100 variants, 6,667 trainval / 3,333 test) via HF CDN with Oxford fallback."""
-    if os.path.isfile(os.path.join(data_dir, "images.txt")):
+    if (os.path.isfile(os.path.join(data_dir, "images.txt"))
+            and os.path.isfile(os.path.join(data_dir, "classes_canonical.txt"))):
         print(f"[data] FGVC-Aircraft found at {data_dir}")
         return
 
@@ -301,6 +342,7 @@ def ensure_aircraft(data_dir: str) -> None:
             expected_classes=int(spec["num_classes"]),
             expected_train=int(spec["num_train"]),
             expected_test=int(spec["num_test"]),
+            parent_col="manufacturer",
         )
     except Exception as exc:
         print(f"[warn] HF FGVC-Aircraft download failed ({exc}); falling back to official Oxford tarball.")
@@ -357,9 +399,12 @@ def _read_pairs(path: str) -> List[Tuple[int, str]]:
 
 
 def load_class_names(data_dir: str, dataset: str = "cub200",
-                     expected_classes: Optional[int] = None) -> List[str]:
-    """Load ordered lowercase class names cleanly (only strips numeric ``001.`` prefix on CUB)."""
-    pairs = sorted(_read_pairs(os.path.join(data_dir, "classes.txt")), key=lambda p: p[0])
+                     expected_classes: Optional[int] = None,
+                     canonical: bool = True) -> List[str]:
+    """Load ordered lowercase class names (uses full canonical parent+subtype names when enabled)."""
+    canon_path = os.path.join(data_dir, "classes_canonical.txt")
+    src_path = canon_path if (canonical and os.path.isfile(canon_path)) else os.path.join(data_dir, "classes.txt")
+    pairs = sorted(_read_pairs(src_path), key=lambda p: p[0])
     names = []
     for _, raw in pairs:
         if dataset == "cub200" and "." in raw and raw.split(".", 1)[0].isdigit():

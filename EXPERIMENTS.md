@@ -31,7 +31,7 @@
 
 | ID | Variant (`config.py` 1-Line Switch vs. `A1.0`) | 3-Layer | `CoordConv` | `CBAM` | 2-Scale | Fusion Mode | Frozen Proto | Params | Peak VRAM | Best Ep | `Val Loss` $\downarrow$ | `Val Top-1` | **Best `Test Top-1 / Top-5`** | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ vs. `A1.0` *(Best / Ep32)* |
 |---|---|:---:|:---:|:---:|:---:|:---:|:---:|---:|---:|---:|---:|---:|---|---|---|
-| `A1.0` | **Full Anchor** *(current `config.py` default)* | ✓ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,965,867` | — | — | — | — | — / — | — / — | `0.00` / `0.00` |
+| `A1.0` | **Full Anchor** *(current `config.py` default)* | ✓ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,965,867` | `4.68 GB` | `32` | `0.4752` | `90.00` | **`91.11` / `98.36`** | **`91.11` / `98.36`** | `0.00` / `0.00` *(+11.84 vs ZS)* |
 | `A1.1` | `multilayer_fusion = False` *(Layer 27 only)* | ✗ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,958,952` | — | — | — | — | — / — | — / — | — / — |
 | `A1.2` | `use_coordconv = False` *(Std `Conv2d`)* | ✓ | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,937,451` | — | — | — | — | — / — | — / — | — / — |
 | `A1.3` | `use_cbam = False` *(No Channel/Spatial Attn)* | ✓ | ✓ | ✗ | ✓ | `scalar` | ✓ | `3,940,997` | — | — | — | — | — / — | — / — | — / — |
@@ -67,7 +67,7 @@
 
 | ID | Method | Input Features | Trainable Params | Val Selection (`Val Loss`) | **Best `Test Top-1 / Top-5`** | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ vs. Zero-Shot *(Best / Ep32)* | Head Overhead |
 |---|---|---|---:|---|---|---|---|---|
-| `A3.1` | Zero-Shot SigLIP 2 | `v_base` | `0` | Ep 0 | — / — | N/A | `0.00` | `0.000 ms` |
+| `A3.1` | Zero-Shot SigLIP 2 | `v_base` | `0` | Ep 0 | `79.27` / `96.70` | N/A | `0.00` | `0.000 ms` |
 | `A3.2` | Linear Probe | `v_base` | `230,600` | — | — / — | — / — | — / — | — |
 | `A3.3` | `TaskRes` (CVPR 2023) | `v_base` | `230,401` | — | — / — | — / — | — / — | — |
 | `A3.4` | `CLIP-Adapter` (IJCV 2024) | `v_base` | `663,554` | — | — / — | — / — | — / — | — |

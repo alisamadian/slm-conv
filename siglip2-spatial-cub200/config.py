@@ -62,11 +62,11 @@ class Config:
     val_fraction: float = 0.1
     split_seed: int = 0
 
-    # Spatial Branch B & Fusion Ablation Switches (1-line toggles for Table A1)
+    # Spatial Branch B & Fusion Ablation Switches (currently set to Run A1.1: w/o Multi-Layer Fusion)
     branch_width: int = 256
     token_dropout: float = 0.15
     branch_dropout: float = 0.4
-    multilayer_fusion: bool = True       # fuse 3 relative ViT depths (e.g. 18, 23, 27) via softmax weights
+    multilayer_fusion: bool = False      # A1.1 ablation: final ViT layer (27,) only vs 3 depths
     use_coordconv: bool = True           # append normalized (xx, yy, rr) spatial coordinates to convs
     use_cbam: bool = True                # apply Channel + 7x7 Spatial Attention in stem and blocks
     pyramid_scales: int = 2              # 2 = multi-scale (HxW + H/2xW/2); 1 = single-scale (HxW only)

@@ -31,17 +31,18 @@
 ### Table A1: Component & Fusion-Gate Ablations (`so400m-384`, 32 Epochs, `seed=42`)
 *Pruning Update: Removing `CoordConv` (`A1.2`) improved `val_loss` (`0.4752` $\rightarrow$ `0.4446`), `val_top1` (`90.00%` $\rightarrow$ `90.67%`), and `Test Top-1` (`91.11%` $\rightarrow$ `91.15% / 91.28%`). **`A1.2` (`use_coordconv=False`) is therefore promoted to our Pruned Default Anchor**, and `A1.3–A1.8` test clean 1-factor ablations on `A1.2` so the final paper never needs to include `CoordConv`.*
 
-| ID | Variant (1-Factor Change vs. Pruned Anchor `A1.2`) | 3-Layer | `CoordConv` | `CBAM` | 2-Scale | Fusion Mode | Frozen Proto | Params | Peak VRAM | Best Ep | `Val Loss` $\downarrow$ | `Val Top-1` | **Best `Test Top-1 / Top-5`** | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ vs. `A1.2` *(Best / Ep32)* |
+| ID | Variant (1-Factor Change vs. Pruned Anchor `A1.2`) | ViT Layers $K$ | `CoordConv` | `CBAM` | 2-Scale | Fusion Mode | Frozen Proto | Params | Peak VRAM | Best Ep | `Val Loss` $\downarrow$ | `Val Top-1` | **Best `Test Top-1 / Top-5`** | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ vs. `A1.2` *(Best / Ep32)* |
 |---|---|:---:|:---:|:---:|:---:|:---:|:---:|---:|---:|---:|---:|---:|---|---|---|
-| `A1.0` | *(Pre-prune)* `+CoordConv` (`use_coordconv = True`) | ✓ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,965,867` | `4.68 GB` | `32` | `0.4752` | `90.00` | `91.11` / `98.36` | `91.11` / `98.36` | `-0.04` / `-0.17` |
-| `A1.1` | *(Pre-prune)* `+CoordConv`, `multilayer_fusion = False` | ✗ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,958,952` | `2.19 GB` | `32` | `0.4513` | `90.33` | `90.46` / `98.50` | `90.46` / `98.50` | `-0.69` / `-0.82` |
-| `A1.2` | **Pruned Full Anchor** (`use_coordconv = False`) | ✓ | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,937,451` | `4.68 GB` | `28` | **`0.4446`** | **`90.67`** | **`91.15` / `98.12`** | **`91.28` / `98.03`** | `0.00` / `0.00` *(+11.87 / +12.01 vs ZS)* |
-| `A1.3` | **w/o `CBAM`** (`use_cbam = False`) | ✓ | ✗ | ✗ | ✓ | `scalar` | ✓ | `3,912,581` | `4.68 GB` | `18` | `0.4512` | `92.33` | `90.47` / `98.38` | `91.23` / `98.34` | **`-0.68`** / `-0.05` |
-| `A1.4` | **w/o 2-Scale Pyramid** (`pyramid_scales = 1`) | ✓ | ✗ | ✓ | ✗ | `scalar` | ✓ | `3,871,403` | `4.68 GB` | `32` | `0.4377` | `92.17` | `90.87` / `98.31` | `90.87` / `98.31` | **`-0.28` / `-0.41`** |
-| `A1.5` | **w/o Multi-Layer Fusion** (`multilayer_fusion = False`) | ✗ | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,930,536` | — | — | — | — | — / — | — / — | — / — |
-| `A1.6` | **Channel Gate (`LayerScale`)** (`fusion_mode = "channel"`) | ✓ | ✗ | ✓ | ✓ | `channel` | ✓ | `3,938,602` | — | — | — | — | — / — | — / — | — / — |
-| `A1.7` | **Dynamic MLP Gate** (`fusion_mode = "dynamic"`) | ✓ | ✗ | ✓ | ✓ | `dynamic` | ✓ | `4,085,164` | — | — | — | — | — / — | — / — | — / — |
-| `A1.8` | **Learnable Prototypes** (`learn_prototypes = True`) | ✓ | ✗ | ✓ | ✓ | `scalar` | ✗ | `4,167,851` | — | — | — | — | — / — | — / — | — / — |
+| `A1.0` | *(Pre-prune)* `+CoordConv` (`use_coordconv = True`) | `3` `(18,23,27)` | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,965,867` | `4.68 GB` | `32` | `0.4752` | `90.00` | `91.11` / `98.36` | `91.11` / `98.36` | `-0.04` / `-0.17` |
+| `A1.1` | *(Pre-prune)* `+CoordConv`, `multilayer_fusion = False` | `1` `(27,)` | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,958,952` | `2.19 GB` | `32` | `0.4513` | `90.33` | `90.46` / `98.50` | `90.46` / `98.50` | `-0.69` / `-0.82` |
+| `A1.2` | **Pruned Full Anchor** (`use_coordconv = False`) | `3` `(18,23,27)` | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,937,451` | `4.68 GB` | `28` | **`0.4446`** | **`90.67`** | **`91.15` / `98.12`** | **`91.28` / `98.03`** | `0.00` / `0.00` *(+11.87 / +12.01 vs ZS)* |
+| `A1.3` | **w/o `CBAM`** (`use_cbam = False`) | `3` `(18,23,27)` | ✗ | ✗ | ✓ | `scalar` | ✓ | `3,912,581` | `4.68 GB` | `18` | `0.4512` | `92.33` | `90.47` / `98.38` | `91.23` / `98.34` | **`-0.68`** / `-0.05` |
+| `A1.4` | **w/o 2-Scale Pyramid** (`pyramid_scales = 1`) | `3` `(18,23,27)` | ✗ | ✓ | ✗ | `scalar` | ✓ | `3,871,403` | `4.68 GB` | `32` | `0.4377` | `92.17` | `90.87` / `98.31` | `90.87` / `98.31` | **`-0.28` / `-0.41`** |
+| `A1.5` | **w/o Multi-Layer Fusion** (`multilayer_fusion = False`) | `1` `(27,)` | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,930,536` | `2.19 GB` | `29` | `0.4319` | `91.83` | `90.32` / `98.45` | `90.47` / `98.50` | **`-0.83` / `-0.81`** |
+| `A1.6` | **Channel Gate (`LayerScale`)** (`fusion_mode = "channel"`) | `3` `(18,23,27)` | ✗ | ✓ | ✓ | `channel` | ✓ | `3,938,602` | — | — | — | — | — / — | — / — | — / — |
+| `A1.7` | **Dynamic MLP Gate** (`fusion_mode = "dynamic"`) | `3` `(18,23,27)` | ✗ | ✓ | ✓ | `dynamic` | ✓ | `4,085,164` | — | — | — | — | — / — | — / — | — / — |
+| `A1.8` | **Learnable Prototypes** (`learn_prototypes = True`) | `3` `(18,23,27)` | ✗ | ✓ | ✓ | `scalar` | ✗ | `4,167,851` | — | — | — | — | — / — | — / — | — / — |
+| `A1.9` | **5-Layer Upper Fusion** (`num_fusion_layers = 5`) | `5` `(14,17,20,24,27)` | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,942,061` | — | — | — | — | — / — | — / — | — / — |
 
 * **Locked Final Architecture & Fusion Gate $\mathcal{M}^*$ (lowest `Val Loss` in Table A1):** `TBD after Table A1`
 

@@ -88,14 +88,30 @@ class DynamicFusionGate(nn.Module):
         return F.softplus(delta + self.base_logit)  # (B, 1), strictly positive
 
 
-def _select_layer_indices(num_hidden_layers: int, multilayer: bool) -> Tuple[int, ...]:
-    """Return 1-indexed Transformer layer numbers to tap (e.g. (18, 23, 27) for 27-layer So400m)."""
-    if not multilayer or num_hidden_layers < 3:
+def _select_layer_indices(num_hidden_layers: int, multilayer: bool, num_layers: int = 3) -> Tuple[int, ...]:
+    """Return strictly increasing 1-indexed Transformer layer numbers to tap.
+
+    - ``multilayer=False`` -> ``(L,)``
+    - ``num_layers=3`` -> ``(2L/3, 5L/6, L)``, e.g. ``(18, 23, 27)`` on 27-layer So400m
+    - ``num_layers=5`` -> 5 evenly spaced upper-half layers in ``[L/2, L]``,
+      e.g. ``(14, 17, 20, 24, 27)`` on 27-layer So400m
+    """
+    if not multilayer or num_layers <= 1 or num_hidden_layers < 2:
         return (num_hidden_layers,)
-    l3 = num_hidden_layers
-    l2 = max(1, min(l3 - 1, (5 * num_hidden_layers + 3) // 6))
-    l1 = max(1, min(l2 - 1, (2 * num_hidden_layers + 1) // 3))
-    return (l1, l2, l3)
+    if num_layers == 3 and num_hidden_layers >= 3:
+        l3 = num_hidden_layers
+        l2 = max(1, min(l3 - 1, (5 * num_hidden_layers + 3) // 6))
+        l1 = max(1, min(l2 - 1, (2 * num_hidden_layers + 1) // 3))
+        return (l1, l2, l3)
+    k = min(num_layers, num_hidden_layers)
+    raw = [max(1, int(round(num_hidden_layers * (0.5 + 0.5 * i / (k - 1))))) for i in range(k)]
+    raw[-1] = num_hidden_layers
+    for i in range(k - 2, -1, -1):
+        raw[i] = max(1, min(raw[i], raw[i + 1] - 1))
+    for i in range(1, k):
+        if raw[i] <= raw[i - 1]:
+            raw[i] = raw[i - 1] + 1
+    return tuple(raw)
 
 
 def _pooled(output) -> torch.Tensor:
@@ -165,6 +181,7 @@ class DualStreamSigLIP2(nn.Module):
                  device: str = "cuda", precomputed_prototypes: Optional[torch.Tensor] = None,
                  branch_width: int = 256, token_dropout: float = 0.15,
                  branch_dropout: float = 0.4, multilayer_fusion: bool = True,
+                 num_fusion_layers: int = 3,
                  use_coordconv: bool = True, use_cbam: bool = True,
                  pyramid_scales: int = 2, fusion_mode: str = "scalar",
                  alpha_init: float = 0.05, learn_prototypes: bool = False,
@@ -242,7 +259,7 @@ class DualStreamSigLIP2(nn.Module):
         v_cfg = getattr(self.vision_model, "config", None)
         self.vision_dim = int(getattr(v_cfg, "hidden_size", self.embed_dim))
         num_hidden_layers = int(getattr(v_cfg, "num_hidden_layers", 27))
-        self.selected_layers = _select_layer_indices(num_hidden_layers, multilayer_fusion)
+        self.selected_layers = _select_layer_indices(num_hidden_layers, multilayer_fusion, num_fusion_layers)
         self.num_fusion_layers = len(self.selected_layers)
         print(f"[backbone] {model_id} | vision_dim={self.vision_dim} -> embed_dim={self.embed_dim} "
               f"| layers={self.selected_layers}/{num_hidden_layers}")

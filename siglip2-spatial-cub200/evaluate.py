@@ -46,7 +46,7 @@ def compute_vision_cache(model, loader, device: torch.device,
                 pool_free = max(0, torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device))
                 usable_bytes = free_bytes + pool_free
                 total_grid_bytes = n_total * pg[0].numel() * pg.element_size()
-                if usable_bytes - total_grid_bytes >= int(4.5 * (1024 ** 3)):
+                if usable_bytes - total_grid_bytes >= int(3.5 * (1024 ** 3)):
                     grid_dev = device
             grid_all = torch.empty((n_total, *pg.shape[1:]), dtype=pg.dtype, device=grid_dev)
 
@@ -217,7 +217,7 @@ def _atomic_write_text(text: str, path: str) -> None:
 def _configs_match_for_pair(best_cfg: dict, last_cfg: dict) -> bool:
     keys = (
         "dataset", "model_id", "image_size", "branch_width", "multilayer_fusion",
-        "use_coordconv", "use_cbam", "pyramid_scales", "fusion_mode",
+        "num_fusion_layers", "use_coordconv", "use_cbam", "pyramid_scales", "fusion_mode",
         "canonical_class_names", "learn_prototypes", "lr_branch", "weight_decay",
         "token_dropout", "branch_dropout", "epochs", "seed",
     )
@@ -250,6 +250,7 @@ def main() -> None:
     token_dropout = float(saved_cfg.get("token_dropout", cfg.token_dropout))
     branch_dropout = float(saved_cfg.get("branch_dropout", cfg.branch_dropout))
     multilayer_fusion = bool(saved_cfg.get("multilayer_fusion", True))
+    num_fusion_layers = int(saved_cfg.get("num_fusion_layers", 3))
     use_coordconv = bool(saved_cfg.get("use_coordconv", True))
     use_cbam = bool(saved_cfg.get("use_cbam", True))
     pyramid_scales = int(saved_cfg.get("pyramid_scales", 2))
@@ -271,6 +272,7 @@ def main() -> None:
         precomputed_prototypes=ckpt["text_prototypes"],
         branch_width=branch_width, token_dropout=token_dropout,
         branch_dropout=branch_dropout, multilayer_fusion=multilayer_fusion,
+        num_fusion_layers=num_fusion_layers,
         use_coordconv=use_coordconv, use_cbam=use_cbam,
         pyramid_scales=pyramid_scales, fusion_mode=fusion_mode,
         alpha_init=alpha_init, learn_prototypes=learn_prototypes,

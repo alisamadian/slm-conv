@@ -43,6 +43,7 @@ STRUCTURAL_KEYS = (
     "token_dropout",
     "branch_dropout",
     "multilayer_fusion",
+    "num_fusion_layers",
     "use_coordconv",
     "use_cbam",
     "pyramid_scales",
@@ -65,6 +66,7 @@ STRUCTURAL_KEYS = (
 
 LEGACY_STRUCTURAL_DEFAULTS = {
     "canonical_class_names": False,
+    "num_fusion_layers": 3,
     "use_coordconv": True,
     "use_cbam": True,
     "pyramid_scales": 2,
@@ -255,6 +257,7 @@ def main() -> None:
         cfg.model_id, class_names, embed_dim=cfg.embed_dim, device=str(device),
         branch_width=cfg.branch_width, token_dropout=cfg.token_dropout,
         branch_dropout=cfg.branch_dropout, multilayer_fusion=cfg.multilayer_fusion,
+        num_fusion_layers=cfg.num_fusion_layers,
         use_coordconv=cfg.use_coordconv, use_cbam=cfg.use_cbam,
         pyramid_scales=cfg.pyramid_scales, fusion_mode=cfg.fusion_mode,
         alpha_init=cfg.alpha_init, learn_prototypes=cfg.learn_prototypes,

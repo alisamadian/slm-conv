@@ -62,15 +62,16 @@ class Config:
     val_fraction: float = 0.1
     split_seed: int = 0
 
-    # Spatial Branch B & Fusion Ablation Switches (CoordConv pruned; CBAM & 2-Scale retained; set to Run A1.5: w/o Multi-Layer)
+    # Spatial Branch B & Fusion Ablation Switches (set to Run A1.6: Per-Channel LayerScale Fusion Gate)
     branch_width: int = 256
     token_dropout: float = 0.15
     branch_dropout: float = 0.4
-    multilayer_fusion: bool = False      # A1.5 ablation: final ViT layer (27,) only on CoordConv-free anchor
+    multilayer_fusion: bool = True       # retained after A1.5 (+0.83 / +0.81 pts over single-layer 90.32/90.47)
+    num_fusion_layers: int = 3           # 3 = (18, 23, 27) default; 5 = (14, 17, 20, 24, 27) upper-half ablation (A1.9)
     use_coordconv: bool = False          # pruned after A1.2: pure Conv2d beat CoordConv (val_loss 0.4446 vs 0.4752)
     use_cbam: bool = True                # retained after A1.3: CBAM gained +0.68 pts on best val_loss ckpt (91.15 vs 90.47)
     pyramid_scales: int = 2              # retained after A1.4: 2-scale beat single-scale by +0.28 / +0.41 pts (91.15/91.28 vs 90.87)
-    fusion_mode: str = "scalar"          # "scalar" | "channel" (LayerScale R^D) | "dynamic" (per-image MLP)
+    fusion_mode: str = "channel"         # A1.6 ablation: "channel" (LayerScale R^D) vs "scalar" | "dynamic"
     alpha_init: float = 0.05             # > 0 breaks the alpha=0 saddle point & prevents random sign flips
     canonical_class_names: bool = True   # universal full <Parent/Make + Subtype/Species> names from metadata
     learn_prototypes: bool = False       # optional zero-init residual on text prototypes for ablations
@@ -95,6 +96,8 @@ class Config:
             raise ValueError(f"Unknown dataset {self.dataset!r}; choose one of {tuple(DATASET_SPECS)}")
         if self.pyramid_scales not in (1, 2):
             raise ValueError(f"pyramid_scales must be 1 or 2, got {self.pyramid_scales!r}")
+        if self.num_fusion_layers < 2:
+            raise ValueError(f"num_fusion_layers must be >= 2 (use multilayer_fusion=False for 1 layer), got {self.num_fusion_layers!r}")
         if self.fusion_mode not in VALID_FUSION_MODES:
             raise ValueError(f"fusion_mode must be one of {VALID_FUSION_MODES}, got {self.fusion_mode!r}")
         if self.alpha_init <= 0.0:

@@ -45,9 +45,17 @@ CUB_NUM_TRAIN = 5994
 CUB_NUM_TEST = 5794
 CUB_NUM_CLASSES = 200
 
-# Exact SigLIP 2 normalisation.
+# Exact SigLIP 2 and OpenAI CLIP image normalisations.
 SIGLIP_MEAN = (0.5, 0.5, 0.5)
 SIGLIP_STD = (0.5, 0.5, 0.5)
+CLIP_MEAN = (0.48145466, 0.4578275, 0.40821073)
+CLIP_STD = (0.26862954, 0.26130258, 0.27577711)
+
+
+def is_clip_backbone(model_id: str) -> bool:
+    """True for CLIP-family checkpoints (e.g. openai/clip-vit-large-patch14-336), False for SigLIP."""
+    mid = (model_id or "").lower()
+    return ("clip" in mid) and ("siglip" not in mid)
 
 
 def _expected_counts(dataset: str) -> Tuple[int, int, int]:
@@ -426,18 +434,19 @@ def load_cub_class_names(data_dir: str) -> List[str]:
 # --------------------------------------------------------------------------- #
 # Transforms / Dataset
 # --------------------------------------------------------------------------- #
-def build_transforms(image_size: int = 384, train: bool = True) -> transforms.Compose:
+def build_transforms(image_size: int = 384, train: bool = True, model_id: str = "") -> transforms.Compose:
+    mean, std = (CLIP_MEAN, CLIP_STD) if is_clip_backbone(model_id) else (SIGLIP_MEAN, SIGLIP_STD)
     if train:
         return transforms.Compose([
             transforms.RandomResizedCrop(image_size, scale=(0.6, 1.0)),
             transforms.RandomHorizontalFlip(0.5),
             transforms.ToTensor(),
-            transforms.Normalize(SIGLIP_MEAN, SIGLIP_STD),
+            transforms.Normalize(mean, std),
         ])
     return transforms.Compose([
         transforms.Resize((image_size, image_size)),
         transforms.ToTensor(),
-        transforms.Normalize(SIGLIP_MEAN, SIGLIP_STD),
+        transforms.Normalize(mean, std),
     ])
 
 
@@ -550,8 +559,10 @@ def _seed_worker(worker_id: int) -> None:
 def build_dataloader(cfg, split: str, generator: Optional[torch.Generator] = None) -> DataLoader:
     """Train loader is shuffled + augmented; val/test loaders are ordered + deterministic."""
     is_train = split == "train"
+    model_id = getattr(cfg, "model_id", "")
     ds = FineGrainedDataset(
-        cfg.data_dir, split=split, transform=build_transforms(cfg.image_size, train=is_train),
+        cfg.data_dir, split=split,
+        transform=build_transforms(cfg.image_size, train=is_train, model_id=model_id),
         val_fraction=cfg.val_fraction, split_seed=cfg.split_seed, dataset=cfg.dataset,
     )
     return DataLoader(

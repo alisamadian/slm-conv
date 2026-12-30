@@ -36,7 +36,7 @@
 | `A1.0` | *(Pre-prune)* `+CoordConv` (`use_coordconv = True`) | ✓ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,965,867` | `4.68 GB` | `32` | `0.4752` | `90.00` | `91.11` / `98.36` | `91.11` / `98.36` | `-0.04` / `-0.17` |
 | `A1.1` | *(Pre-prune)* `+CoordConv`, `multilayer_fusion = False` | ✗ | ✓ | ✓ | ✓ | `scalar` | ✓ | `3,958,952` | `2.19 GB` | `32` | `0.4513` | `90.33` | `90.46` / `98.50` | `90.46` / `98.50` | `-0.69` / `-0.82` |
 | `A1.2` | **Pruned Full Anchor** (`use_coordconv = False`) | ✓ | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,937,451` | `4.68 GB` | `28` | **`0.4446`** | **`90.67`** | **`91.15` / `98.12`** | **`91.28` / `98.03`** | `0.00` / `0.00` *(+11.87 / +12.01 vs ZS)* |
-| `A1.3` | **w/o `CBAM`** (`use_cbam = False`) | ✓ | ✗ | ✗ | ✓ | `scalar` | ✓ | `3,912,581` | — | — | — | — | — / — | — / — | — / — |
+| `A1.3` | **w/o `CBAM`** (`use_cbam = False`) | ✓ | ✗ | ✗ | ✓ | `scalar` | ✓ | `3,912,581` | `4.68 GB` | `18` | `0.4512` | `92.33` | `90.47` / `98.38` | `91.23` / `98.34` | **`-0.68`** / `-0.05` |
 | `A1.4` | **w/o 2-Scale Pyramid** (`pyramid_scales = 1`) | ✓ | ✗ | ✓ | ✗ | `scalar` | ✓ | `3,871,403` | — | — | — | — | — / — | — / — | — / — |
 | `A1.5` | **w/o Multi-Layer Fusion** (`multilayer_fusion = False`) | ✗ | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,930,536` | — | — | — | — | — / — | — / — | — / — |
 | `A1.6` | **Channel Gate (`LayerScale`)** (`fusion_mode = "channel"`) | ✓ | ✗ | ✓ | ✓ | `channel` | ✓ | `3,938,602` | — | — | — | — | — / — | — / — | — / — |
@@ -64,15 +64,16 @@
 
 ---
 
-### Table A3: Same-Backbone Frozen VLM Baselines (`CUB-200 @ 384×384`, Frozen `so400m-384`, 32 Epochs) — **COMPLETED**
-*(All methods share identical frozen `google/siglip2-so400m-patch16-384` features, `5394 / 600 / 5794` split `split_seed=0`, `canonical=True`, and unsmoothed `val_loss` selection.)*
+### Table A3: Same-Backbone Frozen VLM Baselines (`CUB-200 @ 384×384`, Frozen `so400m-384`, 32 Epochs)
+*(All methods share identical frozen `google/siglip2-so400m-patch16-384` features, `5394 / 600 / 5794` split `split_seed=0`, `canonical=True`, and unsmoothed `val_loss` selection. **When to run `A3.4b`:** Run `!python baselines.py` once (~15s using the already-saved Drive `vbase_cache_*.pt`) at the end of Step A—no need to interrupt active `Table A1/A2` runs.)*
 
 | ID | Method | Input Features | Trainable Params | Val Selection (`Val Loss`) | **Best `Test Top-1 / Top-5`** | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ vs. Zero-Shot *(Best / Ep32)* | Head Overhead |
 |---|---|---|---:|---|---|---|---|---|
 | `A3.1` | Zero-Shot SigLIP 2 | `v_base` | `0` | Ep 0 (`2.7944`) | `79.27` / `96.70` | N/A | `0.00` / N/A | `0.000 ms` |
 | `A3.2` | Linear Probe | `v_base` | `230,600` | Ep 20 (`0.6483`, `lr=1e-2`) | `87.87` / `98.60` | `87.85` / `98.53` | `+8.60` / `+8.58` | `<0.001 ms` |
 | `A3.3` | `TaskRes` (CVPR 2023) | `v_base` | `230,401` | Ep 11 (`0.6480`, `lr=5e-4`) | `87.18` / `98.45` | `87.75` / `98.39` | `+7.90` / `+8.47` | `0.001 ms` |
-| `A3.4` | `CLIP-Adapter` (IJCV 2024) | `v_base` | `663,554` | Ep 7 (`0.6027`, `lr=1e-3`) | `87.45` / `97.88` | `88.42` / `96.86` | `+8.18` / `+9.15` | `0.002 ms` |
+| `A3.4` | `CLIP-Adapter` (IJCV 2024, bottleneck `D/4`) | `v_base` | `663,554` | Ep 7 (`0.6027`, `lr=1e-3`) | `87.45` / `97.88` | `88.42` / `96.86` | `+8.18` / `+9.15` | `0.002 ms` |
+| `A3.4b` | **`CLIP-Adapter-Wide` (Capacity-Matched `~3.94M` 1D MLP)** | `v_base` | `3,937,538` | *Run at end of Step A (~15s)* | — / — | — / — | — / — | — |
 | `A3.5` | `Tip-Adapter` (ECCV 2022) | `v_base` | `0` *(cache)* | `a=2, b=10` (`0.6322`) | `83.78` / `98.19` | N/A | `+4.50` / N/A | `0.007 ms` |
 | `A3.6` | `Tip-Adapter-F` (ECCV 2022) | `v_base` | `6,213,889` | Ep 2 (`0.7672`, `lr=5e-4`) | `84.48` / `98.57` | `88.19` / `98.77` | `+5.21` / `+8.92` | `0.006 ms` |
 | `A3.7` | **Ours (`A1.2` Pruned Anchor; update if $\mathcal{M}^*,\theta^*$ improves)** | `v_base` + 3-layer `24×24` | `3,937,451` | Ep 28 (`0.4446`, `lr=3e-4`) | **`91.15` / `98.12`** | **`91.28` / `98.03`** | **`+11.87` / `+12.01`** | `~0.85 ms` |
@@ -103,15 +104,16 @@
 
 ---
 
-### Table B2: Backbone Scaling (`CUB-200-2011`, 32 Epochs, Locked $\mathcal{M}^*, \theta^*$, Auto-Detected `embed_dim`)
+### Table B2: Backbone Scaling & Cross-VLM Family Generalization (`CUB-200-2011`, 32 Epochs, Locked $\mathcal{M}^*, \theta^*$)
+*(**When to run:** Execute during Step B2 after Step B1 finishes. Code support for **OpenAI CLIP** (`[CLS]` token drop, frozen `visual_projection` `1024`$\rightarrow$`768`, `max_length=77`, and CLIP RGB normalization) is already wired into `data_cub.py`, `model.py`, and `baselines.py`—just set `model_id="openai/clip-vit-large-patch14-336", image_size=336` in `config.py`.)*
 
-| Frozen SigLIP 2 Backbone | Res & Grid | Auto `embed_dim` | Frozen Params | Tapped Layers | Branch B Params | Peak VRAM | Zero-Shot `Top-1 / Top-5` | **Best `Test Top-1 / Top-5`** *(Ep)* | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ Top-1 *(Best / Ep32)* | `ms/img` |
-|---|---|---:|---:|---|---:|---:|---|---|---|---|---|
-| `google/siglip2-base-patch16-384` | `384` (`24×24`) | `768` | `~86M` | `(8, 10, 12)` | `~3.27M` | — | — / — | — / — | — / — | — / — | — |
-| `google/siglip2-base-patch16-512` | `512` (`32×32`) | `768` | `~86M` | `(8, 10, 12)` | `~3.27M` | — | — / — | — / — | — / — | — / — | — |
-| `google/siglip2-so400m-patch16-384` | `384` (`24×24`) | `1152` | `428.3M` | `(18, 23, 27)` | `3.97M` | — | — / — | — / — | — / — | — / — | — |
-| `google/siglip2-so400m-patch16-512` | `512` (`32×32`) | `1152` | `428.8M` | `(18, 23, 27)` | `3.97M` | — | — / — | — / — | — / — | — / — | — |
-| `google/siglip2-giant-opt-patch16-384` *(opt)* | `384` (`24×24`) | `1536` | `~1.0B` | `(27, 33, 40)` | `~4.66M` | — | — / — | — / — | — / — | — / — | — |
+| Frozen VLM Backbone (Family) | Res & Grid | `vision` $\rightarrow$ `embed` | Frozen Params | Tapped Layers | Branch B Params | Peak VRAM | Zero-Shot `Top-1 / Top-5` | **Best `Test Top-1 / Top-5`** *(Ep)* | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ Top-1 *(Best / Ep32)* | `ms/img` |
+|---|---|---|---:|---|---:|---:|---|---|---|---|---|
+| **`openai/clip-vit-large-patch14-336`** *(Softmax CLIP, `[CLS]`)* | `336` (`24×24`) | `1024` $\rightarrow$ `768` | `~304M` | `(16, 20, 24)` | `3.51M` | — | — / — | — / — | — / — | — / — | — |
+| `google/siglip2-base-patch16-384` *(Sigmoid SigLIP 2, MAP)* | `384` (`24×24`) | `768` $\rightarrow$ `768` | `~86M` | `(8, 10, 12)` | `3.44M` | — | — / — | — / — | — / — | — / — | — |
+| `google/siglip2-base-patch16-512` *(Sigmoid SigLIP 2, MAP)* | `512` (`32×32`) | `768` $\rightarrow$ `768` | `~86M` | `(8, 10, 12)` | `3.44M` | — | — / — | — / — | — / — | — / — | — |
+| `google/siglip2-so400m-patch16-384` *(reuse winning Step A row)* | `384` (`24×24`) | `1152` $\rightarrow$ `1152` | `428.3M` | `(18, 23, 27)` | `3.94M` | — | — / — | — / — | — / — | — / — | — |
+| `google/siglip2-so400m-patch16-512` *(reuse Table B1 CUB row)* | `512` (`32×32`) | `1152` $\rightarrow$ `1152` | `428.8M` | `(18, 23, 27)` | `3.94M` | — | — / — | — / — | — / — | — / — | — |
 
 ---
 

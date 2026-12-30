@@ -12,6 +12,7 @@ from packaging import version
 from transformers import AutoModel, AutoProcessor
 
 from config import VALID_FUSION_MODES
+from data_cub import is_clip_backbone
 from modules import SpatialPyramidBranch
 
 PROMPT_TEMPLATES: Dict[str, Tuple[str, ...]] = {
@@ -180,6 +181,8 @@ class DualStreamSigLIP2(nn.Module):
         self.use_cuda = self.device.type == "cuda"
         # FP16 on GPU (as designed); FP32 fallback on CPU where FP16 kernels are unsupported/slow.
         self.frozen_dtype = torch.float16 if self.use_cuda else torch.float32
+        self.model_id = model_id
+        self.is_clip = is_clip_backbone(model_id)
         self.num_classes = len(class_names)
         self.dataset = dataset
         self.branch_width = branch_width
@@ -217,11 +220,19 @@ class DualStreamSigLIP2(nn.Module):
                              f"expected {(self.num_classes, self.embed_dim)}")
         self.register_buffer("text_prototypes", prototypes.to(self.device, torch.float32))
 
-        # Keep only the frozen vision tower; drop the text tower to free VRAM.
+        # Keep only the frozen vision tower (+ CLIP's visual_projection when present); drop text tower.
         self.vision_model = full_model.vision_model.to(self.device, self.frozen_dtype)
         for p in self.vision_model.parameters():
             p.requires_grad_(False)
         self.vision_model.eval()
+        vis_proj = getattr(full_model, "visual_projection", None)
+        if vis_proj is not None:
+            self.visual_projection = vis_proj.to(self.device, self.frozen_dtype)
+            for p in self.visual_projection.parameters():
+                p.requires_grad_(False)
+            self.visual_projection.eval()
+        else:
+            self.visual_projection = None
         del full_model
         gc.collect()
         if self.use_cuda:
@@ -268,10 +279,11 @@ class DualStreamSigLIP2(nn.Module):
     @torch.no_grad()
     def _encode_prototypes(self, full_model, processor, class_names: List[str]) -> torch.Tensor:
         templates = PROMPT_TEMPLATES[self.dataset]
+        max_len = 77 if self.is_clip else 64
         prototypes = []
         for name in class_names:
             texts = [t.format(name).lower() for t in templates]
-            inputs = processor(text=texts, padding="max_length", max_length=64,
+            inputs = processor(text=texts, padding="max_length", max_length=max_len,
                                truncation=True, return_tensors="pt")
             text_inputs = {k: v.to(self.device) for k, v in inputs.items()
                            if k in ("input_ids", "attention_mask")}
@@ -285,6 +297,8 @@ class DualStreamSigLIP2(nn.Module):
     def train(self, mode: bool = True):
         super().train(mode)
         self.vision_model.eval()  # frozen tower is always in eval mode
+        if self.visual_projection is not None:
+            self.visual_projection.eval()
         return self
 
     def encode_vision(self, pixel_values: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -296,6 +310,8 @@ class DualStreamSigLIP2(nn.Module):
             else:
                 out = self.vision_model(pixel_values=pv)
             pooled, patch_grid = _extract_vision_outputs(out, self.selected_layers)
+            if self.visual_projection is not None:
+                pooled = self.visual_projection(pooled)
             del out
         return F.normalize(pooled.float(), dim=-1), patch_grid.detach().to(self.frozen_dtype)
 
@@ -442,6 +458,12 @@ class DualStreamSigLIP2(nn.Module):
             params.insert(0, self.dynamic_gate.base_logit)
         if self.spatial_branch.layer_fusion is not None:
             params.append(self.spatial_branch.layer_fusion.logits)
+        return params
+
+    def frozen_parameters(self) -> List[nn.Parameter]:
+        params = list(self.vision_model.parameters())
+        if self.visual_projection is not None:
+            params.extend(self.visual_projection.parameters())
         return params
 
     def trainable_parameters(self) -> List[nn.Parameter]:

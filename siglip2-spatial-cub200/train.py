@@ -264,7 +264,7 @@ def main() -> None:
 
     trainable_params = model.trainable_parameters()
     n_train = sum(p.numel() for p in trainable_params)
-    n_frozen = sum(p.numel() for p in model.vision_model.parameters())
+    n_frozen = sum(p.numel() for p in model.frozen_parameters())
     print(f"[model] {ARCH_VERSION} | trainable={n_train:,} frozen={n_frozen:,} "
           f"({100.0 * n_train / (n_train + n_frozen):.2f}% trainable) | "
           f"fusion={cfg.fusion_mode}(alpha0={cfg.alpha_init:g}) | "

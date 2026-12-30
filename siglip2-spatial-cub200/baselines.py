@@ -24,7 +24,14 @@ from tqdm.auto import tqdm
 from transformers import AutoModel, AutoProcessor
 
 from config import BASELINES_SUMMARY, Config, dataset_display_name
-from data_cub import FineGrainedDataset, build_transforms, check_no_leakage, ensure_dataset, load_class_names
+from data_cub import (
+    FineGrainedDataset,
+    build_transforms,
+    check_no_leakage,
+    ensure_dataset,
+    is_clip_backbone,
+    load_class_names,
+)
 from model import PROMPT_TEMPLATES, ZERO_SHOT_SCALE, _pooled
 from train import atomic_save, set_seed
 
@@ -73,10 +80,11 @@ def _extract_or_load_vbase_splits(cfg: Config, device: torch.device) -> Dict[str
     processor = AutoProcessor.from_pretrained(cfg.model_id)
 
     templates = PROMPT_TEMPLATES[cfg.dataset]
+    max_len = 77 if is_clip_backbone(cfg.model_id) else 64
     protos = []
     for name in class_names:
         texts = [t.format(name).lower() for t in templates]
-        inputs = processor(text=texts, padding="max_length", max_length=64,
+        inputs = processor(text=texts, padding="max_length", max_length=max_len,
                            truncation=True, return_tensors="pt")
         text_inputs = {k: v.to(device) for k, v in inputs.items() if k in ("input_ids", "attention_mask")}
         with torch.autocast("cuda", dtype=torch.float16, enabled=use_cuda):
@@ -86,14 +94,17 @@ def _extract_or_load_vbase_splits(cfg: Config, device: torch.device) -> Dict[str
     w_text = torch.stack(protos, dim=0).cpu()
 
     vision_model = full_model.vision_model
+    visual_projection = getattr(full_model, "visual_projection", None)
     del full_model, processor
     gc.collect()
     if use_cuda:
         torch.cuda.empty_cache()
     vision_model.eval()
+    if visual_projection is not None:
+        visual_projection.eval()
 
     print(f"[backbone] {cfg.model_id} | detected embed_dim={w_text.size(1)} | caching deterministic v_base splits...")
-    eval_tf = build_transforms(cfg.image_size, train=False)
+    eval_tf = build_transforms(cfg.image_size, train=False, model_id=cfg.model_id)
     blob: Dict[str, torch.Tensor] = {"W_text": w_text}
 
     for split in ("train", "val", "test"):
@@ -108,12 +119,14 @@ def _extract_or_load_vbase_splits(cfg: Config, device: torch.device) -> Dict[str
             pv = images.to(device, dtype=frozen_dtype, non_blocking=True)
             with torch.autocast("cuda", dtype=torch.float16, enabled=use_cuda):
                 pooled = _pooled(vision_model(pixel_values=pv))
+                if visual_projection is not None:
+                    pooled = visual_projection(pooled)
             feats_list.append(F.normalize(pooled.float(), dim=-1).cpu())
             lbl_list.append(labels.long().cpu())
         blob[f"F_{split}"] = torch.cat(feats_list, dim=0)
         blob[f"y_{split}"] = torch.cat(lbl_list, dim=0)
 
-    del vision_model
+    del vision_model, visual_projection
     gc.collect()
     if use_cuda:
         torch.cuda.empty_cache()
@@ -179,12 +192,13 @@ class TaskResHead(nn.Module):
 
 
 class CLIPAdapterHead(nn.Module):
-    """Gao et al., IJCV 2024: 2-layer bottleneck MLP residual adapter on frozen v_base."""
+    """Gao et al., IJCV 2024: 2-layer MLP residual adapter on frozen v_base (bottleneck or wide)."""
 
-    def __init__(self, w_text: torch.Tensor, reduction: int = 4, alpha_init: float = 0.2):
+    def __init__(self, w_text: torch.Tensor, reduction: int = 4, alpha_init: float = 0.2,
+                 hidden_dim: Optional[int] = None):
         super().__init__()
         d = w_text.size(1)
-        hidden = max(d // reduction, 16)
+        hidden = int(hidden_dim) if hidden_dim is not None else max(d // reduction, 16)
         self.register_buffer("w_text", w_text.clone().float())
         self.fc1 = nn.Linear(d, hidden, bias=False)
         self.act = nn.ReLU(inplace=True)
@@ -393,8 +407,9 @@ def main() -> None:
     zs_test = _eval_logits(ZERO_SHOT_SCALE * (f_test @ w_text.T), y_test)
     zs_base = zs_test["top1"]
 
+    zs_label = "Zero-Shot CLIP" if is_clip_backbone(cfg.model_id) else "Zero-Shot SigLIP 2"
     records: List[Tuple[str, Dict[str, object]]] = [
-        ("Zero-Shot SigLIP 2", {
+        (zs_label, {
             "params": 0,
             "best_note": f"ep 0 (loss {zs_val['loss']:.4f})",
             "best_top1": zs_test["top1"],
@@ -423,10 +438,20 @@ def main() -> None:
         f_test=f_test, y_test=y_test, cfg=cfg, device=device,
     )))
 
-    # 4) CLIP-Adapter (IJCV 2024)
+    # 4) CLIP-Adapter (IJCV 2024, standard D/4 bottleneck)
     print("[baselines] running CLIP-Adapter...")
     records.append(("CLIP-Adapter (IJCV 2024)", _train_parametric_head(
         lambda: CLIPAdapterHead(w_text, reduction=4, alpha_init=0.2),
+        lr_grid=(3e-4, 1e-3, 3e-3), weight_decay=cfg.weight_decay,
+        f_train=f_train, y_train=y_train, f_val=f_val, y_val=y_val,
+        f_test=f_test, y_test=y_test, cfg=cfg, device=device,
+    )))
+
+    # 4b) CLIP-Adapter-Wide (~3.94M capacity-matched 1D MLP on v_base to match Branch B param budget)
+    wide_hidden = max(embed_dim, int(round(3_937_450 / (2 * embed_dim))))
+    print(f"[baselines] running CLIP-Adapter-Wide (hidden={wide_hidden}, ~3.94M capacity-matched)...")
+    records.append(("CLIP-Adapter-Wide (~3.94M)", _train_parametric_head(
+        lambda: CLIPAdapterHead(w_text, alpha_init=0.2, hidden_dim=wide_hidden),
         lr_grid=(3e-4, 1e-3, 3e-3), weight_decay=cfg.weight_decay,
         f_train=f_train, y_train=y_train, f_val=f_val, y_val=y_val,
         f_test=f_test, y_test=y_test, cfg=cfg, device=device,

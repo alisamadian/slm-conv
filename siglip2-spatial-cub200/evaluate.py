@@ -259,7 +259,8 @@ def main() -> None:
     learn_prototypes = bool(saved_cfg.get("learn_prototypes", False))
 
     cfg.dataset = dataset_name
-    cfg.image_size = image_size  # always evaluate checkpoint at its native training resolution
+    cfg.model_id = model_id
+    cfg.image_size = image_size  # always evaluate checkpoint at its native training resolution & backbone norm
     ensure_dataset(cfg)
     n_tr, n_va, n_te = check_no_leakage(cfg)
     class_names = load_class_names(cfg.data_dir, dataset=dataset_name, canonical=canonical_names)
@@ -289,7 +290,7 @@ def main() -> None:
     base, best = results["base"], results["best"]
 
     trainable = sum(p.numel() for p in model.trainable_parameters())
-    frozen = sum(p.numel() for p in model.vision_model.parameters())
+    frozen = sum(p.numel() for p in model.frozen_parameters())
     total_params = trainable + frozen
     val_loss = ckpt.get("val_loss")
     val_top1 = ckpt.get("val_top1")
@@ -322,6 +323,7 @@ def main() -> None:
     vram_str = f"{peak_vram_gb:.2f} GB" if peak_vram_gb > 0 else "N/A"
 
     line = "=" * 72
+    base_lbl = "Frozen CLIP baseline" if model.is_clip else "Frozen SigLIP 2 baseline"
     rows = [
         line,
         f" {dataset_display_name(dataset_name)} official test split ({best['num_images']} images, untouched during training)",
@@ -331,7 +333,7 @@ def main() -> None:
         line,
         f" {'Model':<40}{'Top-1 (%)':>10}{'Top-5 (%)':>10}{'ms/img':>9}",
         f" {'-' * 70}",
-        f" {'Frozen SigLIP 2 baseline':<40}{base['top1']:>10.2f}{base['top5']:>10.2f}{base['ms_per_image']:>9.2f}",
+        f" {base_lbl:<40}{base['top1']:>10.2f}{base['top5']:>10.2f}{base['ms_per_image']:>9.2f}",
         f" {'Dual-Stream (best val_loss ckpt)':<40}{best['top1']:>10.2f}{best['top5']:>10.2f}{best['ms_per_image']:>9.2f}",
     ]
     if "last" in results:

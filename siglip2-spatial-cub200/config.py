@@ -62,7 +62,7 @@ class Config:
     val_fraction: float = 0.1
     split_seed: int = 0
 
-    # Spatial Branch B & Fusion Ablation Switches (set to Run A1.6: Per-Channel LayerScale Fusion Gate)
+    # Spatial Branch B & Fusion Ablation Switches (set to Run A1.7: Per-Image Dynamic MLP Fusion Gate)
     branch_width: int = 256
     token_dropout: float = 0.15
     branch_dropout: float = 0.4
@@ -71,7 +71,7 @@ class Config:
     use_coordconv: bool = False          # pruned after A1.2: pure Conv2d beat CoordConv (val_loss 0.4446 vs 0.4752)
     use_cbam: bool = True                # retained after A1.3: CBAM gained +0.68 pts on best val_loss ckpt (91.15 vs 90.47)
     pyramid_scales: int = 2              # retained after A1.4: 2-scale beat single-scale by +0.28 / +0.41 pts (91.15/91.28 vs 90.87)
-    fusion_mode: str = "channel"         # A1.6 ablation: "channel" (LayerScale R^D) vs "scalar" | "dynamic"
+    fusion_mode: str = "dynamic"         # A1.7 ablation: "dynamic" (per-image MLP) vs "scalar" (beat "channel" in A1.6)
     alpha_init: float = 0.05             # > 0 breaks the alpha=0 saddle point & prevents random sign flips
     canonical_class_names: bool = True   # universal full <Parent/Make + Subtype/Species> names from metadata
     learn_prototypes: bool = False       # optional zero-init residual on text prototypes for ablations

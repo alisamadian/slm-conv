@@ -1,4 +1,4 @@
-"""Central configuration for the SigLIP 2 Dual-Stream FGVC Big Three experiments."""
+"""Central configuration for the SigLIP 2 / CLIP Dual-Stream FGVC experiments."""
 
 from dataclasses import dataclass
 
@@ -33,8 +33,6 @@ DATASET_SPECS = {
     },
 }
 
-VALID_FUSION_MODES = ("scalar", "channel", "dynamic")
-
 
 def dataset_display_name(dataset: str) -> str:
     return DATASET_SPECS[dataset]["display_name"] if dataset in DATASET_SPECS else dataset
@@ -42,13 +40,13 @@ def dataset_display_name(dataset: str) -> str:
 
 @dataclass
 class Config:
-    # Active benchmark: "cub200" | "aircraft" | "cars"  (currently set to Run A1.0 anchor)
+    # Active benchmark: "cub200" | "aircraft" | "cars"
     dataset: str = "cub200"
 
-    # Frozen Branch A (SigLIP 2: 384px for Step A ablations/sweep, 512px for Step B Big Three)
+    # Frozen Branch A (384px for Step A2 tuning, 512px for Step B Big Three, or CLIP ViT-L/14@336 in Step B2)
     model_id: str = "google/siglip2-so400m-patch16-384"
     image_size: int = 384
-    embed_dim: int = 0    # auto-detected from loaded SigLIP 2 backbone when <= 0 (768/1152/1536)
+    embed_dim: int = 0    # auto-detected from loaded VLM backbone when <= 0 (768 / 1152 / 1536)
     num_classes: int = 0  # auto-filled from DATASET_SPECS[dataset] when <= 0
 
     # Paths (auto-derived per dataset when left empty so runs never overwrite each other)
@@ -62,49 +60,41 @@ class Config:
     val_fraction: float = 0.1
     split_seed: int = 0
 
-    # Spatial Branch B & Fusion Ablation Switches (set to final Table A1 Run A1.10: spatial_token_drop=True on K=3)
+    # Locked Architecture M* (Multi-Layer 3-depth + 2-Scale Conv2d + CBAM + Scalar Hypersphere Fusion)
     branch_width: int = 256
-    token_dropout: float = 0.15
-    spatial_token_drop: bool = True      # A1.10 ablation: 2D spatial patch mask (B,1,H,W) vs channel Dropout2d (B,C,1,1)
-    branch_dropout: float = 0.4
-    multilayer_fusion: bool = True       # retained after A1.5 (+0.83 / +0.81 pts over single-layer 90.32/90.47)
-    num_fusion_layers: int = 3           # locked 3 (18, 23, 27) after A1.9: beat 5-layer (91.08/90.97, val_loss 0.4582)
-    use_coordconv: bool = False          # pruned after A1.2: pure Conv2d beat CoordConv (val_loss 0.4446 vs 0.4752)
-    use_cbam: bool = True                # retained after A1.3: CBAM gained +0.68 pts on best val_loss ckpt (91.15 vs 90.47)
-    pyramid_scales: int = 2              # retained after A1.4: 2-scale beat single-scale by +0.28 / +0.41 pts (91.15/91.28 vs 90.87)
-    fusion_mode: str = "scalar"          # locked after A1.6 & A1.7: 1-scalar beat channel (90.87/90.65) & dynamic (91.09/91.09)
-    alpha_init: float = 0.05             # > 0 breaks the alpha=0 saddle point & prevents random sign flips
+    token_dropout: float = 0.15          # channel Dropout2d on frozen ViT patch maps before 1x1 stem
+    branch_dropout: float = 0.4          # head dropout before linear projection
+    multilayer_fusion: bool = True       # fuse 3 upper-third ViT depths (2L/3, 5L/6, L) via softmax weights
+    use_cbam: bool = True                # Channel + 7x7 Spatial Attention in stem and residual blocks
+    pyramid_scales: int = 2              # 2-scale spatial pyramid (HxW + H/2xW/2) with Avg+Max pooling
+    alpha_init: float = 0.05             # > 0 breaks alpha=0 saddle point & eliminates random sign flips
     canonical_class_names: bool = True   # universal full <Parent/Make + Subtype/Species> names from metadata
-    learn_prototypes: bool = False       # locked False after A1.8: frozen protos beat learnable (91.15/91.28 vs 90.94/91.09)
 
-    # Optimisation (held identical across datasets; val_loss always uses unsmoothed NLL = 0.0)
+    # Optimisation (train uses label_smoothing; val_loss checkpoint selection uses unsmoothed NLL = 0.0)
     batch_size: int = 32
-    grad_accum_steps: int = 1  # effective batch size 32
+    grad_accum_steps: int = 1
     epochs: int = 32
-    lr_branch: float = 3e-4
-    lr_alpha: float = 2e-3  # smooth residual growth for alpha/gate, logit_scale, and layer weights
-    lr_proto: float = 1e-4  # used only when learn_prototypes=True
+    lr_branch: float = 1e-4              # Run A2.1 (Anchor A2.0 = 3e-4 already completed via A1.2)
+    lr_alpha: float = 2e-3
     weight_decay: float = 5e-2
     label_smoothing: float = 0.1
 
     # System
     num_workers: int = 2
     seed: int = 42
-    run_baselines: bool = False          # Table A3 (384px, all 8 rows incl. Wide-3.94M) 100% done; flip True at 512px
+    run_baselines: bool = False          # set True when running 512px / CLIP baselines via evaluate.py
 
     def __post_init__(self) -> None:
         if self.dataset not in DATASET_SPECS:
             raise ValueError(f"Unknown dataset {self.dataset!r}; choose one of {tuple(DATASET_SPECS)}")
         if self.pyramid_scales not in (1, 2):
             raise ValueError(f"pyramid_scales must be 1 or 2, got {self.pyramid_scales!r}")
-        if self.num_fusion_layers < 2:
-            raise ValueError(f"num_fusion_layers must be >= 2 (use multilayer_fusion=False for 1 layer), got {self.num_fusion_layers!r}")
-        if self.fusion_mode not in VALID_FUSION_MODES:
-            raise ValueError(f"fusion_mode must be one of {VALID_FUSION_MODES}, got {self.fusion_mode!r}")
         if self.alpha_init <= 0.0:
-            raise ValueError(f"alpha_init must be > 0 to avoid the alpha=0 zero-gradient saddle, got {self.alpha_init!r}")
+            raise ValueError(f"alpha_init must be > 0, got {self.alpha_init!r}")
         if not 0.0 <= self.token_dropout < 1.0:
             raise ValueError(f"token_dropout must be in [0.0, 1.0), got {self.token_dropout!r}")
+        if not 0.0 <= self.branch_dropout < 1.0:
+            raise ValueError(f"branch_dropout must be in [0.0, 1.0), got {self.branch_dropout!r}")
         spec = DATASET_SPECS[self.dataset]
         if self.num_classes <= 0:
             self.num_classes = int(spec["num_classes"])

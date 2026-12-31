@@ -1,4 +1,4 @@
-"""Train the Dual-Stream SigLIP 2 model with held-out unsmoothed val_loss selection & Drive auto-resume."""
+"""Train the Dual-Stream model with held-out unsmoothed val_loss selection & Drive auto-resume."""
 
 import csv
 import math
@@ -34,24 +34,18 @@ METRIC_FIELDS = [
     "alpha", "scale", "lr_branch", "lr_alpha", "epoch_time_s", "layer_weights", "peak_vram_gb",
 ]
 
-# Every architectural, fusion, data-split, and hyperparameter switch (excluding auto-detected embed_dim).
 STRUCTURAL_KEYS = (
     "dataset",
     "model_id",
     "image_size",
     "branch_width",
     "token_dropout",
-    "spatial_token_drop",
     "branch_dropout",
     "multilayer_fusion",
-    "num_fusion_layers",
-    "use_coordconv",
     "use_cbam",
     "pyramid_scales",
-    "fusion_mode",
     "alpha_init",
     "canonical_class_names",
-    "learn_prototypes",
     "val_fraction",
     "split_seed",
     "batch_size",
@@ -59,22 +53,18 @@ STRUCTURAL_KEYS = (
     "epochs",
     "lr_branch",
     "lr_alpha",
-    "lr_proto",
     "weight_decay",
     "label_smoothing",
     "seed",
 )
 
-LEGACY_STRUCTURAL_DEFAULTS = {
-    "canonical_class_names": False,
-    "num_fusion_layers": 3,
+# Reject resuming from archived experimental ablation flags if an older Drive checkpoint had them enabled.
+RETIRED_ABLATION_EXPECTED = {
+    "use_coordconv": False,
     "spatial_token_drop": False,
-    "use_coordconv": True,
-    "use_cbam": True,
-    "pyramid_scales": 2,
     "fusion_mode": "scalar",
-    "alpha_init": 0.05,
-    "lr_proto": 1e-4,
+    "learn_prototypes": False,
+    "num_fusion_layers": 3,
 }
 
 
@@ -101,18 +91,20 @@ def atomic_save(obj, path: str) -> None:
 
 
 def load_checkpoint(path: str):
-    # Trusted, self-produced checkpoint (small tensors + optimizer/scheduler metadata).
     return torch.load(path, map_location="cpu", weights_only=False)
 
 
 def is_checkpoint_compatible(meta: dict, cfg: Config) -> Tuple[bool, str]:
-    """Return ``(compatible, reason)`` checking arch_version and all structural/HP switches."""
+    """Return ``(compatible, reason)`` checking arch_version, retired ablation flags, and active switches."""
     ckpt_ver = meta.get("arch_version")
     if ckpt_ver != ARCH_VERSION:
         return False, f"arch_version={ckpt_ver!r} -> {ARCH_VERSION!r}"
     saved_cfg = meta.get("config", {})
+    for retired_key, expected_val in RETIRED_ABLATION_EXPECTED.items():
+        if retired_key in saved_cfg and saved_cfg[retired_key] != expected_val:
+            return False, f"{retired_key}={saved_cfg[retired_key]!r} -> {expected_val!r}"
     for key in STRUCTURAL_KEYS:
-        old_val = saved_cfg.get(key, LEGACY_STRUCTURAL_DEFAULTS.get(key))
+        old_val = saved_cfg.get(key)
         new_val = getattr(cfg, key)
         if old_val != new_val:
             return False, f"{key}={old_val!r} -> {new_val!r}"
@@ -120,7 +112,7 @@ def is_checkpoint_compatible(meta: dict, cfg: Config) -> Tuple[bool, str]:
 
 
 def archive_incompatible_run_if_needed(drive_save_dir: str, cfg: Config) -> None:
-    """Safely archive incompatible checkpoints (older arch or changed toggles) before starting fresh."""
+    """Safely archive incompatible checkpoints before starting a new configuration."""
     probe = os.path.join(drive_save_dir, CHECKPOINT_LATEST)
     if not os.path.isfile(probe):
         probe = os.path.join(drive_save_dir, BEST_MODEL)
@@ -258,13 +250,9 @@ def main() -> None:
     model = DualStreamSigLIP2(
         cfg.model_id, class_names, embed_dim=cfg.embed_dim, device=str(device),
         branch_width=cfg.branch_width, token_dropout=cfg.token_dropout,
-        spatial_token_drop=cfg.spatial_token_drop,
         branch_dropout=cfg.branch_dropout, multilayer_fusion=cfg.multilayer_fusion,
-        num_fusion_layers=cfg.num_fusion_layers,
-        use_coordconv=cfg.use_coordconv, use_cbam=cfg.use_cbam,
-        pyramid_scales=cfg.pyramid_scales, fusion_mode=cfg.fusion_mode,
-        alpha_init=cfg.alpha_init, learn_prototypes=cfg.learn_prototypes,
-        dataset=cfg.dataset,
+        use_cbam=cfg.use_cbam, pyramid_scales=cfg.pyramid_scales,
+        alpha_init=cfg.alpha_init, dataset=cfg.dataset,
     )
     cfg_dict = asdict(replace(cfg, embed_dim=model.embed_dim))
 
@@ -273,18 +261,15 @@ def main() -> None:
     n_frozen = sum(p.numel() for p in model.frozen_parameters())
     print(f"[model] {ARCH_VERSION} | trainable={n_train:,} frozen={n_frozen:,} "
           f"({100.0 * n_train / (n_train + n_frozen):.2f}% trainable) | "
-          f"fusion={cfg.fusion_mode}(alpha0={cfg.alpha_init:g}) | "
-          f"coordconv={cfg.use_coordconv} cbam={cfg.use_cbam} scales={cfg.pyramid_scales} patch_drop={cfg.spatial_token_drop} | "
+          f"layers={model.selected_layers} cbam={cfg.use_cbam} scales={cfg.pyramid_scales} | "
           f"width={cfg.branch_width} lr={cfg.lr_branch:.1e} wd={cfg.weight_decay:g} "
-          f"drop={cfg.token_dropout:g}/{cfg.branch_dropout:g} | proto={cfg.learn_prototypes} | seed={cfg.seed}")
+          f"drop={cfg.token_dropout:g}/{cfg.branch_dropout:g} | seed={cfg.seed}")
     print(f"[loss] train label_smoothing={cfg.label_smoothing:g} | val_loss label_smoothing=0.0 (unsmoothed true NLL)")
 
     param_groups = [
         {"params": model.branch_parameters(), "lr": cfg.lr_branch, "weight_decay": cfg.weight_decay},
         {"params": model.gate_parameters(), "lr": cfg.lr_alpha, "weight_decay": 0.0},
     ]
-    if model.proto_delta is not None:
-        param_groups.append({"params": [model.proto_delta], "lr": cfg.lr_proto, "weight_decay": cfg.weight_decay})
     optimizer = torch.optim.AdamW(param_groups)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cfg.epochs, eta_min=1e-6)
     train_criterion = nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing)
@@ -296,7 +281,8 @@ def main() -> None:
     val_cache = compute_vision_cache(model, val_loader, device, desc="Caching frozen val features")
     grid_dev = val_cache[1].device.type
     grid_gib = val_cache[1].numel() * val_cache[1].element_size() / (1024 ** 3)
-    print(f"[cache] frozen SigLIP 2 val features v_base={tuple(val_cache[0].shape)} "
+    vlm_tag = "CLIP" if model.is_clip else "SigLIP 2"
+    print(f"[cache] frozen {vlm_tag} val features v_base={tuple(val_cache[0].shape)} "
           f"patches={tuple(val_cache[1].shape)} ({grid_gib:.2f} GiB on {grid_dev}) cached in {time.time() - t_cache:.1f}s")
 
     # ---- Resume or fresh start ----
@@ -316,7 +302,7 @@ def main() -> None:
         best_val_top1 = float(ckpt["best_val_top1"])
         best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
         max_peak_vram_gb = float(ckpt.get("peak_vram_gb", 0.0))
-        if os.path.isfile(best_path):  # guard against a crash between best/latest saves
+        if os.path.isfile(best_path):
             best_meta = load_checkpoint(best_path)
             b_top1 = float(best_meta.get("val_top1", -1.0))
             b_loss = float(best_meta.get("val_loss", float("inf")))
@@ -325,12 +311,12 @@ def main() -> None:
         truncate_metrics(metrics_path, last_epoch=int(ckpt["epoch"]))
         del ckpt
         print(f"[resume] continuing at epoch {start_epoch}/{cfg.epochs} | "
-              f"alpha={model.alpha_summary():.4f} scale={model.logit_scale().item():.2f}")
+              f"alpha={model.alpha.item():.4f} scale={model.logit_scale().item():.2f}")
     else:
         best_val_top1 = -1.0
         best_val_loss = float("inf")
         init_metrics(metrics_path)
-        print("[epoch 0] Baseline evaluation on held-out val split: frozen SigLIP 2 zero-shot (alpha = 0.0)")
+        print(f"[epoch 0] Baseline evaluation on held-out val split: frozen {vlm_tag} zero-shot (alpha = 0.0)")
         t0 = time.time()
         base = run_evaluation(model, val_loader, device, force_zero_alpha=True,
                               criterion=val_criterion, desc="Epoch 0 val baseline", vision_cache=val_cache)
@@ -350,14 +336,14 @@ def main() -> None:
     for epoch in range(start_epoch, cfg.epochs + 1):
         t0 = time.time()
         model.train()
-        generator.manual_seed(cfg.seed + epoch)  # epoch-deterministic shuffling, resume-safe
+        generator.manual_seed(cfg.seed + epoch)
         lr_branch = optimizer.param_groups[0]["lr"]
         lr_alpha = optimizer.param_groups[1]["lr"]
         if use_cuda:
             torch.cuda.reset_peak_memory_stats(device)
 
         optimizer.zero_grad(set_to_none=True)
-        loss_sum = torch.zeros((), device=device)  # accumulated on-GPU: no per-step host sync
+        loss_sum = torch.zeros((), device=device)
         correct = torch.zeros((), device=device, dtype=torch.long)
         seen = 0
         pbar = tqdm(train_loader, desc=f"Epoch {epoch}/{cfg.epochs}", leave=False)
@@ -365,8 +351,8 @@ def main() -> None:
             images = images.to(device, non_blocking=True)
             labels = labels.to(device, non_blocking=True)
 
-            window = min(accum, num_batches - (i // accum) * accum)  # handles last partial window
-            logits = model(images)  # FP32 logits (AMP handled inside the model)
+            window = min(accum, num_batches - (i // accum) * accum)
+            logits = model(images)
             loss = train_criterion(logits, labels)
             scaler.scale(loss / window).backward()
 
@@ -384,7 +370,7 @@ def main() -> None:
             if (i + 1) % 25 == 0 or (i + 1) == num_batches:
                 pbar.set_postfix(loss=f"{loss_sum.item() / seen:.4f}",
                                  acc=f"{100.0 * correct.item() / seen:.1f}",
-                                 alpha=f"{model.alpha_summary():.3f}")
+                                 alpha=f"{model.alpha.item():.3f}")
 
         scheduler.step()
         train_loss = loss_sum.item() / seen
@@ -393,7 +379,7 @@ def main() -> None:
         val_res = run_evaluation(model, val_loader, device, criterion=val_criterion,
                                  desc=f"Val {epoch}", vision_cache=val_cache)
         epoch_time = time.time() - t0
-        alpha_v = model.alpha_summary()
+        alpha_v = model.alpha.item()
         scale_v = model.logit_scale().item()
         lw = model.layer_weights()
         lw_note = f" w={[round(w, 3) for w in lw]}" if lw is not None else ""
@@ -418,7 +404,7 @@ def main() -> None:
         if epoch == cfg.epochs:
             atomic_save(_model_payload(epoch, model, class_names, val_res, cfg_dict, max_peak_vram_gb), last_path)
 
-        # 3) metrics row (rows beyond the last checkpoint are dropped on resume)
+        # 3) metrics row
         append_metrics(metrics_path, {
             "epoch": epoch, "train_loss": fmt(train_loss), "train_acc": fmt(train_acc),
             "val_loss": fmt(val_res["loss"]), "val_top1": fmt(val_res["top1"]), "val_top5": fmt(val_res["top5"]),
@@ -427,7 +413,7 @@ def main() -> None:
             "layer_weights": fmt_layers(model), "peak_vram_gb": fmt(epoch_peak_gb, 2) if use_cuda else "",
         })
 
-        # 4) resumable training checkpoint (never includes frozen SigLIP 2 weights)
+        # 4) resumable training checkpoint (never includes frozen VLM weights)
         atomic_save({
             "arch_version": ARCH_VERSION,
             "epoch": epoch,

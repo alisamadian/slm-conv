@@ -1,45 +1,8 @@
-"""Trainable spatial branch (Branch B): configurable CoordConv + CBAM residual pyramid."""
+"""Trainable spatial branch (Branch B): Multi-Layer 2-Scale Residual Conv2d + CBAM Spatial Pyramid."""
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
-
-class CoordConv2d(nn.Module):
-    """Conv2d over the input concatenated with 3 coordinate channels (xx, yy, rr).
-
-    Coordinates are generated on the fly on ``x.device`` with ``x.dtype`` so the layer
-    works for any resolution and under AMP.
-    """
-
-    def __init__(self, in_channels: int, out_channels: int, kernel_size: int,
-                 stride: int = 1, padding: int = 0, bias: bool = False):
-        super().__init__()
-        self.conv = nn.Conv2d(in_channels + 3, out_channels, kernel_size,
-                              stride=stride, padding=padding, bias=bias)
-
-    @staticmethod
-    def _coords(x: torch.Tensor) -> torch.Tensor:
-        b, _, h, w = x.shape
-        ys = torch.linspace(-1.0, 1.0, h, device=x.device, dtype=x.dtype)
-        xs = torch.linspace(-1.0, 1.0, w, device=x.device, dtype=x.dtype)
-        yy, xx = torch.meshgrid(ys, xs, indexing="ij")
-        rr = torch.sqrt(xx * xx + yy * yy)
-        coords = torch.stack((xx, yy, rr), dim=0).unsqueeze(0)  # (1, 3, H, W)
-        return coords.expand(b, -1, -1, -1)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.conv(torch.cat((x, self._coords(x)), dim=1))
-
-
-def _make_conv(in_channels: int, out_channels: int, kernel_size: int,
-               stride: int = 1, padding: int = 0, bias: bool = False,
-               use_coordconv: bool = True) -> nn.Module:
-    if use_coordconv:
-        return CoordConv2d(in_channels, out_channels, kernel_size,
-                           stride=stride, padding=padding, bias=bias)
-    return nn.Conv2d(in_channels, out_channels, kernel_size,
-                     stride=stride, padding=padding, bias=bias)
 
 
 class ChannelAttention(nn.Module):
@@ -70,7 +33,7 @@ class SpatialAttention(nn.Module):
 
 
 class CBAM(nn.Module):
-    """Convolutional Block Attention Module: channel attention then spatial attention."""
+    """Convolutional Block Attention Module: channel attention followed by 7x7 spatial attention."""
 
     def __init__(self, channels: int, reduction: int = 16, spatial_kernel: int = 7):
         super().__init__()
@@ -81,16 +44,15 @@ class CBAM(nn.Module):
         return self.spatial(self.channel(x))
 
 
-class CoordConvBlock(nn.Module):
-    """Residual block: (Coord)Conv-BN-GELU-(Coord)Conv-BN-(CBAM) (+ projected skip) -> GELU."""
+class ResidualConvBlock(nn.Module):
+    """Translation-equivariant residual block: Conv3x3-BN-GELU-Conv3x3-BN-(CBAM) + skip -> GELU."""
 
-    def __init__(self, in_ch: int, out_ch: int, stride: int = 2,
-                 use_coordconv: bool = True, use_cbam: bool = True):
+    def __init__(self, in_ch: int, out_ch: int, stride: int = 2, use_cbam: bool = True):
         super().__init__()
-        self.conv1 = _make_conv(in_ch, out_ch, 3, stride=stride, padding=1, use_coordconv=use_coordconv)
+        self.conv1 = nn.Conv2d(in_ch, out_ch, 3, stride=stride, padding=1, bias=False)
         self.bn1 = nn.BatchNorm2d(out_ch)
         self.act1 = nn.GELU()
-        self.conv2 = _make_conv(out_ch, out_ch, 3, stride=1, padding=1, use_coordconv=use_coordconv)
+        self.conv2 = nn.Conv2d(out_ch, out_ch, 3, stride=1, padding=1, bias=False)
         self.bn2 = nn.BatchNorm2d(out_ch)
         self.cbam = CBAM(out_ch) if use_cbam else nn.Identity()
 
@@ -110,7 +72,7 @@ class CoordConvBlock(nn.Module):
 
 
 class MultiLayerPatchFusion(nn.Module):
-    """Normalize each ViT layer's patch grid per token and fuse via learned softmax weights."""
+    """Normalize each tapped ViT layer's patch grid per token and fuse via learned softmax weights."""
 
     def __init__(self, channels: int, num_layers: int = 3):
         super().__init__()
@@ -133,70 +95,33 @@ class MultiLayerPatchFusion(nn.Module):
         return fused
 
 
-class SpatialTokenDropout(nn.Module):
-    """Drop entire 2D spatial patch tokens ``(B, 1, H, W)`` during training (inverted dropout).
-
-    Unlike ``nn.Dropout2d``—which masks whole feature channels ``(B, C, 1, 1)`` while leaving all
-    ``H x W`` spatial patches visible—this masks ``p`` of spatial patch positions across all channels
-    so Branch B cannot memorize a single localized patch per training class.
-    """
-
-    def __init__(self, p: float = 0.15):
-        super().__init__()
-        if not 0.0 <= p < 1.0:
-            raise ValueError(f"SpatialTokenDropout probability must be in [0, 1), got {p}")
-        self.p = float(p)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if not self.training or self.p == 0.0:
-            return x
-        keep_prob = 1.0 - self.p
-        mask = torch.empty((x.size(0), 1, x.size(2), x.size(3)), device=x.device, dtype=x.dtype)
-        mask.bernoulli_(keep_prob)
-        return x * mask.div_(keep_prob)
-
-
 class SpatialPyramidBranch(nn.Module):
-    """Multi-scale (Coord)Conv + (CBAM) spatial adapter over frozen ViT patch grids.
+    """Multi-scale Conv2d + CBAM spatial adapter over frozen ViT patch grids.
 
-    Input : ``(B, in_dim, H, W)`` (single layer) or ``(B, K, in_dim, H, W)`` (multi-layer).
+    Input : ``(B, in_dim, H, W)`` (single layer) or ``(B, 3, in_dim, H, W)`` (multi-layer).
     Output: L2-normalised ``(B, embed_dim)`` FP32 embedding.
-
-    When ``pyramid_scales == 2`` (default), Stage 1 operates at full grid ``H x W`` and Stage 2
-    downsamples (`stride=2`) to ``H/2 x W/2`` for multi-scale part layout. When ``pyramid_scales == 1``
-    (single-scale ablation), Stage 2 uses ``stride=1`` to keep identical 2-block depth and head width
-    without multi-scale spatial downsampling.
     """
 
     def __init__(self, in_dim: int = 1152, embed_dim: int = 1152, width: int = 256,
-                 token_dropout: float = 0.15, head_dropout: float = 0.4, num_layers: int = 1,
-                 use_coordconv: bool = True, use_cbam: bool = True, pyramid_scales: int = 2,
-                 spatial_token_drop: bool = False):
+                 token_dropout: float = 0.15, head_dropout: float = 0.4, num_layers: int = 3,
+                 use_cbam: bool = True, pyramid_scales: int = 2):
         super().__init__()
         if pyramid_scales not in (1, 2):
             raise ValueError(f"pyramid_scales must be 1 or 2, got {pyramid_scales!r}")
         self.num_layers = num_layers
-        self.use_coordconv = use_coordconv
         self.use_cbam = use_cbam
         self.pyramid_scales = pyramid_scales
-        self.spatial_token_drop = spatial_token_drop
 
         self.layer_fusion = MultiLayerPatchFusion(in_dim, num_layers) if num_layers > 1 else None
-        if token_dropout > 0:
-            self.token_drop = SpatialTokenDropout(token_dropout) if spatial_token_drop else nn.Dropout2d(token_dropout)
-        else:
-            self.token_drop = nn.Identity()
+        self.token_drop = nn.Dropout2d(token_dropout) if token_dropout > 0 else nn.Identity()
         self.stem = nn.Sequential(
-            _make_conv(in_dim, width, kernel_size=1, stride=1, padding=0, use_coordconv=use_coordconv),
+            nn.Conv2d(in_dim, width, kernel_size=1, stride=1, padding=0, bias=False),
             nn.BatchNorm2d(width),
             nn.GELU(),
             CBAM(width) if use_cbam else nn.Identity(),
         )
-        self.stage1 = CoordConvBlock(width, width, stride=1,
-                                     use_coordconv=use_coordconv, use_cbam=use_cbam)
-        stage2_stride = 2 if pyramid_scales == 2 else 1
-        self.stage2 = CoordConvBlock(width, width, stride=stage2_stride,
-                                     use_coordconv=use_coordconv, use_cbam=use_cbam)
+        self.stage1 = ResidualConvBlock(width, width, stride=1, use_cbam=use_cbam)
+        self.stage2 = ResidualConvBlock(width, width, stride=(2 if pyramid_scales == 2 else 1), use_cbam=use_cbam)
 
         self.avg_pool = nn.AdaptiveAvgPool2d(1)
         self.max_pool = nn.AdaptiveMaxPool2d(1)

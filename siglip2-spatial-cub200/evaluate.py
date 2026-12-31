@@ -1,4 +1,4 @@
-"""Benchmark frozen SigLIP 2 baseline vs. trained Dual-Stream checkpoints on the official test split."""
+"""Benchmark frozen VLM baseline vs. trained Dual-Stream checkpoints on the untouched official test split."""
 
 import math
 import os
@@ -12,19 +12,13 @@ from tqdm.auto import tqdm
 from config import ARCH_VERSION, BEST_MODEL, EVAL_SUMMARY, LAST_MODEL, Config, dataset_display_name
 from data_cub import build_dataloader, check_no_leakage, ensure_dataset, load_class_names
 
-# (v_base (N, D) FP32 on device, patch_grids (N, [K,] C, H, W) on GPU or CPU, labels (N,) on device)
 VisionCache = Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
 
 
 @torch.no_grad()
 def compute_vision_cache(model, loader, device: torch.device,
                          desc: str = "Caching frozen vision features") -> VisionCache:
-    """Run frozen SigLIP 2 once over a *non-shuffled, deterministic* loader (e.g. val split).
-
-    Pre-allocates storage directly on the target device (GPU whenever >= 4.5 GiB of usable VRAM
-    headroom remains after flushing PyTorch's caching pool, else CPU) to avoid a ``torch.cat``
-    double-memory spike.
-    """
+    """Run frozen Branch A once over a deterministic loader (e.g. val split) and cache features."""
     model.eval()
     n_total = len(loader.dataset)
     v_base_all = None
@@ -135,7 +129,6 @@ def _benchmark_test_set(model, last_ckpt: Optional[dict], test_loader, device: t
     model.eval()
     forward_last = model.build_inference_head(last_ckpt["model"]) if last_ckpt is not None else None
 
-    # Warm-up so CUDA init / kernel selection is not counted in latency.
     warm = torch.randn(2, 3, image_size, image_size, device=device)
     vb_w, pg_w = model.encode_vision(warm)
     model.forward_from_vision(vb_w, None, force_zero_alpha=True)
@@ -215,18 +208,16 @@ def _atomic_write_text(text: str, path: str) -> None:
 
 
 def _configs_match_for_pair(best_cfg: dict, last_cfg: dict) -> bool:
-    defaults = {"num_fusion_layers": 3, "spatial_token_drop": False}
     keys = (
         "dataset", "model_id", "image_size", "branch_width", "multilayer_fusion",
-        "num_fusion_layers", "spatial_token_drop", "use_coordconv", "use_cbam", "pyramid_scales",
-        "fusion_mode", "canonical_class_names", "learn_prototypes", "lr_branch", "weight_decay",
-        "token_dropout", "branch_dropout", "epochs", "seed",
+        "use_cbam", "pyramid_scales", "canonical_class_names", "lr_branch",
+        "weight_decay", "token_dropout", "branch_dropout", "epochs", "seed",
     )
-    return all(best_cfg.get(k, defaults.get(k)) == last_cfg.get(k, defaults.get(k)) for k in keys)
+    return all(best_cfg.get(k) == last_cfg.get(k) for k in keys)
 
 
 def main() -> None:
-    from model import DualStreamSigLIP2  # local import keeps train.py imports light
+    from model import DualStreamSigLIP2
 
     cfg = Config()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -243,27 +234,28 @@ def main() -> None:
         )
 
     saved_cfg = ckpt.get("config", {})
+    retired_checks = {"use_coordconv": False, "spatial_token_drop": False,
+                      "fusion_mode": "scalar", "learn_prototypes": False, "num_fusion_layers": 3}
+    for rk, rv in retired_checks.items():
+        if rk in saved_cfg and saved_cfg[rk] != rv:
+            raise RuntimeError(f"{best_path} uses retired ablation {rk}={saved_cfg[rk]!r}; run train.py to archive it.")
+
     dataset_name = saved_cfg.get("dataset", cfg.dataset)
     model_id = saved_cfg.get("model_id", cfg.model_id)
     embed_dim = int(saved_cfg.get("embed_dim", cfg.embed_dim))
     image_size = int(saved_cfg.get("image_size", cfg.image_size))
     branch_width = int(saved_cfg.get("branch_width", cfg.branch_width))
     token_dropout = float(saved_cfg.get("token_dropout", cfg.token_dropout))
-    spatial_token_drop = bool(saved_cfg.get("spatial_token_drop", False))
     branch_dropout = float(saved_cfg.get("branch_dropout", cfg.branch_dropout))
     multilayer_fusion = bool(saved_cfg.get("multilayer_fusion", True))
-    num_fusion_layers = int(saved_cfg.get("num_fusion_layers", 3))
-    use_coordconv = bool(saved_cfg.get("use_coordconv", True))
     use_cbam = bool(saved_cfg.get("use_cbam", True))
     pyramid_scales = int(saved_cfg.get("pyramid_scales", 2))
-    fusion_mode = str(saved_cfg.get("fusion_mode", "scalar"))
     alpha_init = float(saved_cfg.get("alpha_init", 0.05))
     canonical_names = bool(saved_cfg.get("canonical_class_names", True))
-    learn_prototypes = bool(saved_cfg.get("learn_prototypes", False))
 
     cfg.dataset = dataset_name
     cfg.model_id = model_id
-    cfg.image_size = image_size  # always evaluate checkpoint at its native training resolution & backbone norm
+    cfg.image_size = image_size
     ensure_dataset(cfg)
     n_tr, n_va, n_te = check_no_leakage(cfg)
     class_names = load_class_names(cfg.data_dir, dataset=dataset_name, canonical=canonical_names)
@@ -273,13 +265,9 @@ def main() -> None:
         model_id, class_names, embed_dim=embed_dim, device=str(device),
         precomputed_prototypes=ckpt["text_prototypes"],
         branch_width=branch_width, token_dropout=token_dropout,
-        spatial_token_drop=spatial_token_drop,
         branch_dropout=branch_dropout, multilayer_fusion=multilayer_fusion,
-        num_fusion_layers=num_fusion_layers,
-        use_coordconv=use_coordconv, use_cbam=use_cbam,
-        pyramid_scales=pyramid_scales, fusion_mode=fusion_mode,
-        alpha_init=alpha_init, learn_prototypes=learn_prototypes,
-        dataset=dataset_name,
+        use_cbam=use_cbam, pyramid_scales=pyramid_scales,
+        alpha_init=alpha_init, dataset=dataset_name,
     )
     model.load_trainable_state_dict(ckpt["model"])
     model.eval()
@@ -317,9 +305,8 @@ def main() -> None:
     wd_v = saved_cfg.get("weight_decay", cfg.weight_decay)
     ep_cfg = saved_cfg.get("epochs", cfg.epochs)
     seed_v = saved_cfg.get("seed", cfg.seed)
-    arch_line = (f" Branch B switches          : coordconv={use_coordconv} | cbam={use_cbam} | "
-                 f"scales={pyramid_scales} | patch_drop={spatial_token_drop} | "
-                 f"canonical={canonical_names} | learn_proto={learn_prototypes}")
+    arch_line = (f" Branch B switches          : cbam={use_cbam} | scales={pyramid_scales} | "
+                 f"canonical={canonical_names}")
     hp_line = (f" Hyperparameters            : epochs={ep_cfg} | width={branch_width} | lr={lr_b:.1e} | "
                f"wd={wd_v:g} | drop={token_dropout:g}/{branch_dropout:g} | seed={seed_v}")
     peak_vram_gb = float(
@@ -356,7 +343,7 @@ def main() -> None:
         last = results["last"]
         rows.append(f" Final-epoch Top-1 gain     : {last['top1'] - base['top1']:+.2f} pts")
     rows.extend([
-        f" Fusion gate ({fusion_mode:<7})      : {model.alpha_detail_str()}",
+        f" Learned scalar alpha       : {model.alpha.item():.4f}",
         f" Learned logit scale        : {model.logit_scale().item():.3f}",
         fusion_line,
         arch_line,
@@ -381,7 +368,7 @@ def main() -> None:
         if device.type == "cuda":
             torch.cuda.empty_cache()
         import baselines
-        print("\n[baselines] Running same-backbone frozen-VLM baseline suite (Table A3 / B1)...")
+        print("\n[baselines] Running same-backbone frozen-VLM baseline suite...")
         baselines.main()
 
 

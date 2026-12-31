@@ -41,6 +41,7 @@ STRUCTURAL_KEYS = (
     "image_size",
     "branch_width",
     "token_dropout",
+    "spatial_token_drop",
     "branch_dropout",
     "multilayer_fusion",
     "num_fusion_layers",
@@ -67,6 +68,7 @@ STRUCTURAL_KEYS = (
 LEGACY_STRUCTURAL_DEFAULTS = {
     "canonical_class_names": False,
     "num_fusion_layers": 3,
+    "spatial_token_drop": False,
     "use_coordconv": True,
     "use_cbam": True,
     "pyramid_scales": 2,
@@ -256,6 +258,7 @@ def main() -> None:
     model = DualStreamSigLIP2(
         cfg.model_id, class_names, embed_dim=cfg.embed_dim, device=str(device),
         branch_width=cfg.branch_width, token_dropout=cfg.token_dropout,
+        spatial_token_drop=cfg.spatial_token_drop,
         branch_dropout=cfg.branch_dropout, multilayer_fusion=cfg.multilayer_fusion,
         num_fusion_layers=cfg.num_fusion_layers,
         use_coordconv=cfg.use_coordconv, use_cbam=cfg.use_cbam,
@@ -271,7 +274,7 @@ def main() -> None:
     print(f"[model] {ARCH_VERSION} | trainable={n_train:,} frozen={n_frozen:,} "
           f"({100.0 * n_train / (n_train + n_frozen):.2f}% trainable) | "
           f"fusion={cfg.fusion_mode}(alpha0={cfg.alpha_init:g}) | "
-          f"coordconv={cfg.use_coordconv} cbam={cfg.use_cbam} scales={cfg.pyramid_scales} | "
+          f"coordconv={cfg.use_coordconv} cbam={cfg.use_cbam} scales={cfg.pyramid_scales} patch_drop={cfg.spatial_token_drop} | "
           f"width={cfg.branch_width} lr={cfg.lr_branch:.1e} wd={cfg.weight_decay:g} "
           f"drop={cfg.token_dropout:g}/{cfg.branch_dropout:g} | proto={cfg.learn_prototypes} | seed={cfg.seed}")
     print(f"[loss] train label_smoothing={cfg.label_smoothing:g} | val_loss label_smoothing=0.0 (unsmoothed true NLL)")

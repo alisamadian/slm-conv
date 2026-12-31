@@ -42,7 +42,8 @@
 | `A1.6` | **Channel Gate (`LayerScale`)** (`fusion_mode = "channel"`) | `3` `(18,23,27)` | ✗ | ✓ | ✓ | `channel` | ✓ | `3,938,602` | `4.68 GB` | `28` | `0.4567` | `90.17` | `90.87` / `98.27` | `90.65` / `98.19` | **`-0.28` / `-0.63`** |
 | `A1.7` | **Dynamic MLP Gate** (`fusion_mode = "dynamic"`) | `3` `(18,23,27)` | ✗ | ✓ | ✓ | `dynamic` | ✓ | `4,085,164` | `4.69 GB` | `32` | `0.4564` | `91.33` | `91.09` / `98.10` | `91.09` / `98.10` | **`-0.06` / `-0.19`** |
 | `A1.8` | **Learnable Prototypes** (`learn_prototypes = True`) | `3` `(18,23,27)` | ✗ | ✓ | ✓ | `scalar` | ✗ | `4,167,851` | `4.69 GB` | `24` | `0.4969` | `90.67` | `90.94` / `98.41` | `91.09` / `98.33` | **`-0.21` / `-0.19`** |
-| `A1.9` | **5-Layer Upper Fusion** (`num_fusion_layers = 5`) | `5` `(14,17,20,24,27)` | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,942,061` | — | — | — | — | — / — | — / — | — / — |
+| `A1.9` | **5-Layer Upper Fusion** (`num_fusion_layers = 5`) | `5` `(14,17,20,24,27)` | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,942,061` | `6.32 GB` | `29` | `0.4582` | `90.17` | `91.08` / `98.07` | `90.97` / `98.07` | **`-0.07` / `-0.31`** |
+| `A1.10` | **2D Spatial Patch Masking** (`spatial_token_drop = True`, `(B,1,H,W)`) | `3` `(18,23,27)` | ✗ | ✓ | ✓ | `scalar` | ✓ | `3,937,451` | — | — | — | — | — / — | — / — | — / — |
 
 * **Locked Final Architecture & Fusion Gate $\mathcal{M}^*$ (lowest `Val Loss` in Table A1):** `TBD after Table A1`
 
@@ -65,8 +66,8 @@
 
 ---
 
-### Table A3: Same-Backbone Frozen VLM Baselines (`CUB-200 @ 384×384`, Frozen `so400m-384`, 32 Epochs)
-*(All methods share identical frozen `google/siglip2-so400m-patch16-384` features, `5394 / 600 / 5794` split `split_seed=0`, `canonical=True`, and unsmoothed `val_loss` selection. **When to run `A3.4b`:** Run `!python baselines.py` once (~15s using the already-saved Drive `vbase_cache_*.pt`) at the end of Step A—no need to interrupt active `Table A1/A2` runs.)*
+### Table A3: Same-Backbone Frozen VLM Baselines (`CUB-200 @ 384×384`, Frozen `so400m-384`, 32 Epochs) — **100% COMPLETED**
+*(All 8 methods share identical frozen `google/siglip2-so400m-patch16-384` features, `5394 / 600 / 5794` split `split_seed=0`, `canonical=True`, and unsmoothed `val_loss` selection.)*
 
 | ID | Method | Input Features | Trainable Params | Val Selection (`Val Loss`) | **Best `Test Top-1 / Top-5`** | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ vs. Zero-Shot *(Best / Ep32)* | Head Overhead |
 |---|---|---|---:|---|---|---|---|---|
@@ -74,9 +75,9 @@
 | `A3.2` | Linear Probe | `v_base` | `230,600` | Ep 20 (`0.6483`, `lr=1e-2`) | `87.87` / `98.60` | `87.85` / `98.53` | `+8.60` / `+8.58` | `<0.001 ms` |
 | `A3.3` | `TaskRes` (CVPR 2023) | `v_base` | `230,401` | Ep 11 (`0.6480`, `lr=5e-4`) | `87.18` / `98.45` | `87.75` / `98.39` | `+7.90` / `+8.47` | `0.001 ms` |
 | `A3.4` | `CLIP-Adapter` (IJCV 2024, bottleneck `D/4`) | `v_base` | `663,554` | Ep 7 (`0.6027`, `lr=1e-3`) | `87.45` / `97.88` | `88.42` / `96.86` | `+8.18` / `+9.15` | `0.002 ms` |
-| `A3.4b` | **`CLIP-Adapter-Wide` (Capacity-Matched `~3.94M` 1D MLP)** | `v_base` | `3,937,538` | *Run at end of Step A (~15s)* | — / — | — / — | — / — | — |
-| `A3.5` | `Tip-Adapter` (ECCV 2022) | `v_base` | `0` *(cache)* | `a=2, b=10` (`0.6322`) | `83.78` / `98.19` | N/A | `+4.50` / N/A | `0.007 ms` |
-| `A3.6` | `Tip-Adapter-F` (ECCV 2022) | `v_base` | `6,213,889` | Ep 2 (`0.7672`, `lr=5e-4`) | `84.48` / `98.57` | `88.19` / `98.77` | `+5.21` / `+8.92` | `0.006 ms` |
+| `A3.4b` | **`CLIP-Adapter-Wide` (Capacity-Matched `~3.94M` 1D MLP)** | `v_base` | `3,937,538` | Ep 6 (`0.6020`, `lr=1e-3`) | `86.68` / `98.31` | `87.81` / `96.39` | `+7.40` / `+8.54` | `0.002 ms` |
+| `A3.5` | `Tip-Adapter` (ECCV 2022) | `v_base` | `0` *(cache)* | `a=2, b=10` (`0.6322`) | `83.78` / `98.19` | N/A | `+4.50` / N/A | `0.006 ms` |
+| `A3.6` | `Tip-Adapter-F` (ECCV 2022) | `v_base` | `6,213,889` | Ep 2 (`0.7672`, `lr=5e-4`) | `84.48` / `98.57` | `88.19` / `98.77` | `+5.21` / `+8.92` | `0.007 ms` |
 | `A3.7` | **Ours (`A1.2` Pruned Anchor; update if $\mathcal{M}^*,\theta^*$ improves)** | `v_base` + 3-layer `24×24` | `3,937,451` | Ep 28 (`0.4446`, `lr=3e-4`) | **`91.15` / `98.12`** | **`91.28` / `98.03`** | **`+11.87` / `+12.01`** | `~0.85 ms` |
 
 ---

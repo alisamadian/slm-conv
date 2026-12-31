@@ -133,6 +133,29 @@ class MultiLayerPatchFusion(nn.Module):
         return fused
 
 
+class SpatialTokenDropout(nn.Module):
+    """Drop entire 2D spatial patch tokens ``(B, 1, H, W)`` during training (inverted dropout).
+
+    Unlike ``nn.Dropout2d``—which masks whole feature channels ``(B, C, 1, 1)`` while leaving all
+    ``H x W`` spatial patches visible—this masks ``p`` of spatial patch positions across all channels
+    so Branch B cannot memorize a single localized patch per training class.
+    """
+
+    def __init__(self, p: float = 0.15):
+        super().__init__()
+        if not 0.0 <= p < 1.0:
+            raise ValueError(f"SpatialTokenDropout probability must be in [0, 1), got {p}")
+        self.p = float(p)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if not self.training or self.p == 0.0:
+            return x
+        keep_prob = 1.0 - self.p
+        mask = torch.empty((x.size(0), 1, x.size(2), x.size(3)), device=x.device, dtype=x.dtype)
+        mask.bernoulli_(keep_prob)
+        return x * mask.div_(keep_prob)
+
+
 class SpatialPyramidBranch(nn.Module):
     """Multi-scale (Coord)Conv + (CBAM) spatial adapter over frozen ViT patch grids.
 
@@ -147,7 +170,8 @@ class SpatialPyramidBranch(nn.Module):
 
     def __init__(self, in_dim: int = 1152, embed_dim: int = 1152, width: int = 256,
                  token_dropout: float = 0.15, head_dropout: float = 0.4, num_layers: int = 1,
-                 use_coordconv: bool = True, use_cbam: bool = True, pyramid_scales: int = 2):
+                 use_coordconv: bool = True, use_cbam: bool = True, pyramid_scales: int = 2,
+                 spatial_token_drop: bool = False):
         super().__init__()
         if pyramid_scales not in (1, 2):
             raise ValueError(f"pyramid_scales must be 1 or 2, got {pyramid_scales!r}")
@@ -155,9 +179,13 @@ class SpatialPyramidBranch(nn.Module):
         self.use_coordconv = use_coordconv
         self.use_cbam = use_cbam
         self.pyramid_scales = pyramid_scales
+        self.spatial_token_drop = spatial_token_drop
 
         self.layer_fusion = MultiLayerPatchFusion(in_dim, num_layers) if num_layers > 1 else None
-        self.token_drop = nn.Dropout2d(token_dropout) if token_dropout > 0 else nn.Identity()
+        if token_dropout > 0:
+            self.token_drop = SpatialTokenDropout(token_dropout) if spatial_token_drop else nn.Dropout2d(token_dropout)
+        else:
+            self.token_drop = nn.Identity()
         self.stem = nn.Sequential(
             _make_conv(in_dim, width, kernel_size=1, stride=1, padding=0, use_coordconv=use_coordconv),
             nn.BatchNorm2d(width),

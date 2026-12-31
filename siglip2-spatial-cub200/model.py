@@ -180,6 +180,7 @@ class DualStreamSigLIP2(nn.Module):
     def __init__(self, model_id: str, class_names: List[str], embed_dim: int = 0,
                  device: str = "cuda", precomputed_prototypes: Optional[torch.Tensor] = None,
                  branch_width: int = 256, token_dropout: float = 0.15,
+                 spatial_token_drop: bool = False,
                  branch_dropout: float = 0.4, multilayer_fusion: bool = True,
                  num_fusion_layers: int = 3,
                  use_coordconv: bool = True, use_cbam: bool = True,
@@ -204,6 +205,7 @@ class DualStreamSigLIP2(nn.Module):
         self.dataset = dataset
         self.branch_width = branch_width
         self.token_dropout = token_dropout
+        self.spatial_token_drop = spatial_token_drop
         self.branch_dropout = branch_dropout
         self.multilayer_fusion = multilayer_fusion
         self.use_coordconv = use_coordconv
@@ -269,6 +271,7 @@ class DualStreamSigLIP2(nn.Module):
             token_dropout=token_dropout, head_dropout=branch_dropout,
             num_layers=self.num_fusion_layers, use_coordconv=use_coordconv,
             use_cbam=use_cbam, pyramid_scales=pyramid_scales,
+            spatial_token_drop=spatial_token_drop,
         ).to(self.device)
 
         if fusion_mode == "scalar":
@@ -416,6 +419,7 @@ class DualStreamSigLIP2(nn.Module):
             token_dropout=self.token_dropout, head_dropout=self.branch_dropout,
             num_layers=self.num_fusion_layers, use_coordconv=self.use_coordconv,
             use_cbam=self.use_cbam, pyramid_scales=self.pyramid_scales,
+            spatial_token_drop=self.spatial_token_drop,
         ).to(self.device)
         branch.load_state_dict(state["spatial_branch"])
         branch.eval()

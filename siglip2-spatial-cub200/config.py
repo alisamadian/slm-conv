@@ -62,12 +62,13 @@ class Config:
     val_fraction: float = 0.1
     split_seed: int = 0
 
-    # Spatial Branch B & Fusion Ablation Switches (set to final Table A1 Run A1.9: num_fusion_layers=5)
+    # Spatial Branch B & Fusion Ablation Switches (set to final Table A1 Run A1.10: spatial_token_drop=True on K=3)
     branch_width: int = 256
     token_dropout: float = 0.15
+    spatial_token_drop: bool = True      # A1.10 ablation: 2D spatial patch mask (B,1,H,W) vs channel Dropout2d (B,C,1,1)
     branch_dropout: float = 0.4
     multilayer_fusion: bool = True       # retained after A1.5 (+0.83 / +0.81 pts over single-layer 90.32/90.47)
-    num_fusion_layers: int = 5           # A1.9 ablation: 5 upper-half ViT depths (14, 17, 20, 24, 27) vs 3 (18, 23, 27)
+    num_fusion_layers: int = 3           # locked 3 (18, 23, 27) after A1.9: beat 5-layer (91.08/90.97, val_loss 0.4582)
     use_coordconv: bool = False          # pruned after A1.2: pure Conv2d beat CoordConv (val_loss 0.4446 vs 0.4752)
     use_cbam: bool = True                # retained after A1.3: CBAM gained +0.68 pts on best val_loss ckpt (91.15 vs 90.47)
     pyramid_scales: int = 2              # retained after A1.4: 2-scale beat single-scale by +0.28 / +0.41 pts (91.15/91.28 vs 90.87)
@@ -89,7 +90,7 @@ class Config:
     # System
     num_workers: int = 2
     seed: int = 42
-    run_baselines: bool = True           # auto-runs baselines.py after A1.9 Cell 4 to fill row A3.4b (CLIP-Adapter-Wide)
+    run_baselines: bool = False          # Table A3 (384px, all 8 rows incl. Wide-3.94M) 100% done; flip True at 512px
 
     def __post_init__(self) -> None:
         if self.dataset not in DATASET_SPECS:
@@ -102,6 +103,8 @@ class Config:
             raise ValueError(f"fusion_mode must be one of {VALID_FUSION_MODES}, got {self.fusion_mode!r}")
         if self.alpha_init <= 0.0:
             raise ValueError(f"alpha_init must be > 0 to avoid the alpha=0 zero-gradient saddle, got {self.alpha_init!r}")
+        if not 0.0 <= self.token_dropout < 1.0:
+            raise ValueError(f"token_dropout must be in [0.0, 1.0), got {self.token_dropout!r}")
         spec = DATASET_SPECS[self.dataset]
         if self.num_classes <= 0:
             self.num_classes = int(spec["num_classes"])

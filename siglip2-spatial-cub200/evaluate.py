@@ -215,13 +215,14 @@ def _atomic_write_text(text: str, path: str) -> None:
 
 
 def _configs_match_for_pair(best_cfg: dict, last_cfg: dict) -> bool:
+    defaults = {"num_fusion_layers": 3, "spatial_token_drop": False}
     keys = (
         "dataset", "model_id", "image_size", "branch_width", "multilayer_fusion",
-        "num_fusion_layers", "use_coordconv", "use_cbam", "pyramid_scales", "fusion_mode",
-        "canonical_class_names", "learn_prototypes", "lr_branch", "weight_decay",
+        "num_fusion_layers", "spatial_token_drop", "use_coordconv", "use_cbam", "pyramid_scales",
+        "fusion_mode", "canonical_class_names", "learn_prototypes", "lr_branch", "weight_decay",
         "token_dropout", "branch_dropout", "epochs", "seed",
     )
-    return all(best_cfg.get(k) == last_cfg.get(k) for k in keys)
+    return all(best_cfg.get(k, defaults.get(k)) == last_cfg.get(k, defaults.get(k)) for k in keys)
 
 
 def main() -> None:
@@ -248,6 +249,7 @@ def main() -> None:
     image_size = int(saved_cfg.get("image_size", cfg.image_size))
     branch_width = int(saved_cfg.get("branch_width", cfg.branch_width))
     token_dropout = float(saved_cfg.get("token_dropout", cfg.token_dropout))
+    spatial_token_drop = bool(saved_cfg.get("spatial_token_drop", False))
     branch_dropout = float(saved_cfg.get("branch_dropout", cfg.branch_dropout))
     multilayer_fusion = bool(saved_cfg.get("multilayer_fusion", True))
     num_fusion_layers = int(saved_cfg.get("num_fusion_layers", 3))
@@ -271,6 +273,7 @@ def main() -> None:
         model_id, class_names, embed_dim=embed_dim, device=str(device),
         precomputed_prototypes=ckpt["text_prototypes"],
         branch_width=branch_width, token_dropout=token_dropout,
+        spatial_token_drop=spatial_token_drop,
         branch_dropout=branch_dropout, multilayer_fusion=multilayer_fusion,
         num_fusion_layers=num_fusion_layers,
         use_coordconv=use_coordconv, use_cbam=use_cbam,
@@ -315,7 +318,8 @@ def main() -> None:
     ep_cfg = saved_cfg.get("epochs", cfg.epochs)
     seed_v = saved_cfg.get("seed", cfg.seed)
     arch_line = (f" Branch B switches          : coordconv={use_coordconv} | cbam={use_cbam} | "
-                 f"scales={pyramid_scales} | canonical={canonical_names} | learn_proto={learn_prototypes}")
+                 f"scales={pyramid_scales} | patch_drop={spatial_token_drop} | "
+                 f"canonical={canonical_names} | learn_proto={learn_prototypes}")
     hp_line = (f" Hyperparameters            : epochs={ep_cfg} | width={branch_width} | lr={lr_b:.1e} | "
                f"wd={wd_v:g} | drop={token_dropout:g}/{branch_dropout:g} | seed={seed_v}")
     peak_vram_gb = float(

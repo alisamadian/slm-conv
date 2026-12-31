@@ -62,19 +62,19 @@ class Config:
     val_fraction: float = 0.1
     split_seed: int = 0
 
-    # Spatial Branch B & Fusion Ablation Switches (Scalar fusion locked; set to Run A1.8: learn_prototypes=True)
+    # Spatial Branch B & Fusion Ablation Switches (set to final Table A1 Run A1.9: num_fusion_layers=5)
     branch_width: int = 256
     token_dropout: float = 0.15
     branch_dropout: float = 0.4
     multilayer_fusion: bool = True       # retained after A1.5 (+0.83 / +0.81 pts over single-layer 90.32/90.47)
-    num_fusion_layers: int = 3           # 3 = (18, 23, 27) default; 5 = (14, 17, 20, 24, 27) upper-half ablation (A1.9)
+    num_fusion_layers: int = 5           # A1.9 ablation: 5 upper-half ViT depths (14, 17, 20, 24, 27) vs 3 (18, 23, 27)
     use_coordconv: bool = False          # pruned after A1.2: pure Conv2d beat CoordConv (val_loss 0.4446 vs 0.4752)
     use_cbam: bool = True                # retained after A1.3: CBAM gained +0.68 pts on best val_loss ckpt (91.15 vs 90.47)
     pyramid_scales: int = 2              # retained after A1.4: 2-scale beat single-scale by +0.28 / +0.41 pts (91.15/91.28 vs 90.87)
     fusion_mode: str = "scalar"          # locked after A1.6 & A1.7: 1-scalar beat channel (90.87/90.65) & dynamic (91.09/91.09)
     alpha_init: float = 0.05             # > 0 breaks the alpha=0 saddle point & prevents random sign flips
     canonical_class_names: bool = True   # universal full <Parent/Make + Subtype/Species> names from metadata
-    learn_prototypes: bool = True        # A1.8 ablation: learnable prototype residual vs frozen text prototypes
+    learn_prototypes: bool = False       # locked False after A1.8: frozen protos beat learnable (91.15/91.28 vs 90.94/91.09)
 
     # Optimisation (held identical across datasets; val_loss always uses unsmoothed NLL = 0.0)
     batch_size: int = 32
@@ -89,7 +89,7 @@ class Config:
     # System
     num_workers: int = 2
     seed: int = 42
-    run_baselines: bool = False          # Table A3 (384px) done; flip True at 512px for Table B1 baselines
+    run_baselines: bool = True           # auto-runs baselines.py after A1.9 Cell 4 to fill row A3.4b (CLIP-Adapter-Wide)
 
     def __post_init__(self) -> None:
         if self.dataset not in DATASET_SPECS:

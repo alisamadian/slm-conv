@@ -74,7 +74,7 @@ class Config:
     batch_size: int = 32
     grad_accum_steps: int = 1
     epochs: int = 32
-    lr_branch: float = 1e-4              # Run A2.1 (Anchor A2.0 = 3e-4 already completed via A1.2)
+    lr_branch: float = 6e-4              # Run A2.2 (A2.0 = 3e-4 via A1.2, A2.1 = 1e-4 completed)
     lr_alpha: float = 2e-3
     weight_decay: float = 5e-2
     label_smoothing: float = 0.1

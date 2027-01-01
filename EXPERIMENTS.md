@@ -59,13 +59,14 @@
 | ID | Setting Changed on Locked $\mathcal{M}^*$ | Params *(Trainable %)* | Peak VRAM | Best Ep | `Val Loss` $\downarrow$ | `Val Top-1` | **Best `Test Top-1 / Top-5`** | **Ep32 `Test Top-1 / Top-5`** | $\Delta$ vs. Zero-Shot *(Best / Ep32)* | `alpha` / `scale` | `layer_weights` |
 |---|---|---:|---:|---:|---:|---:|---|---|---|---|---|
 | **`A2.0`** | **Anchor (`lr=3e-4, w=256, wd=5e-2, drop=.15/.40`)** *(from `A1.2`)* | `3,937,451` *(0.91%)* | `4.68 GB` | `28` | **`0.4446`** | `90.67` | **`91.15` / `98.12`** | **`91.28` / `98.03`** | **`+11.87` / `+12.01`** | `1.135 / 39.00` | `[.194, .364, .442]` |
-| `A2.1` | **Lower LR:** `lr_branch = 1e-4` | `3,937,451` *(0.91%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
+| **`A2.1`** | **Lower LR:** `lr_branch = 1e-4` | `3,937,451` *(0.91%)* | `4.68 GB` | `29` | **`0.4232`** | `91.33` | `91.25` / `98.29` | `91.18` / `98.39` | `+11.98` / `+11.91` | `1.156 / 43.66` | `[.128, .431, .441]` |
 | `A2.2` | **Higher LR:** `lr_branch = 6e-4` | `3,937,451` *(0.91%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
 | `A2.3` | **Compact Width:** `branch_width = 128` | `1,360,555` *(0.32%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
 | `A2.4` | **Wider Pyramid:** `branch_width = 384` | `7,739,051` *(1.77%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
 | `A2.5` | **Light Reg:** `weight_decay=1e-2, token_dropout=0.05, branch_dropout=0.20` | `3,937,451` *(0.91%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
 | `A2.6` | **Heavy Reg:** `weight_decay=1e-1, token_dropout=0.25, branch_dropout=0.50` | `3,937,451` *(0.91%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
 
+* **Interim leader (lowest `Val Loss`):** `A2.1` (`lr_branch=1e-4`, `val_loss 0.4232` vs. `0.4446`; test `+0.10 / -0.10` vs. `A2.0`, i.e. within noise; train acc `98.2%` vs. `99.2%` → less memorization). Since `1e-4` is the lowest LR in the grid, an extra `A2.1b` (`lr_branch=5e-5`) is run only if `A2.2` (`6e-4`) confirms the downward trend.
 * **Locked Optimal Hyperparameters $\theta^*$ (lowest `Val Loss`):** `TBD after Table A2`
 
 ---

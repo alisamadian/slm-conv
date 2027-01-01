@@ -74,8 +74,9 @@ class Config:
     batch_size: int = 32
     grad_accum_steps: int = 1
     epochs: int = 32
-    lr_branch: float = 6e-4              # Run A2.2 (A2.0 = 3e-4 via A1.2, A2.1 = 1e-4 completed)
+    lr_branch: float = 5e-5              # Run A2.1b (A2.0=3e-4, A2.1=1e-4, A2.2=6e-4 completed)
     lr_alpha: float = 2e-3
+    lr_min: float = 1e-6                 # cosine floor (eta_min) for ALL param groups; A2.7 uses 1e-5 with lr_branch=1e-4
     weight_decay: float = 5e-2
     label_smoothing: float = 0.1
 
@@ -89,6 +90,8 @@ class Config:
             raise ValueError(f"Unknown dataset {self.dataset!r}; choose one of {tuple(DATASET_SPECS)}")
         if self.pyramid_scales not in (1, 2):
             raise ValueError(f"pyramid_scales must be 1 or 2, got {self.pyramid_scales!r}")
+        if self.lr_min < 0.0 or self.lr_min >= min(self.lr_branch, self.lr_alpha):
+            raise ValueError(f"lr_min must be in [0, min(lr_branch, lr_alpha)), got {self.lr_min!r}")
         if self.alpha_init <= 0.0:
             raise ValueError(f"alpha_init must be > 0, got {self.alpha_init!r}")
         if not 0.0 <= self.token_dropout < 1.0:

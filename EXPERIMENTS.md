@@ -7,7 +7,7 @@
 > * **Backbone & Data:** `google/siglip2-so400m-patch16-384` (`384×384`, `24×24` grid, Step A) or `-512` (`512×512`, `32×32` grid, Step B) · auto-detected `embed_dim=1152` · `canonical_class_names=True` · `10%` stratified `val` (`val_fraction=0.1, split_seed=0`, `0` overlap with untouched official `test`).
 > * **Branch B Architecture ($\mathcal{M}^*$, `3,937,451` params = `0.91%`):** `multilayer_fusion=True` (3 upper-third ViT depths `(2L/3, 5L/6, L)`, i.e. `(18, 23, 27)` on `So400m`) · pure translation-equivariant `Conv2d` · `use_cbam=True` (Channel + $7\times 7$ Spatial Attention) · `pyramid_scales=2` (`H×W` + `H/2×W/2` residual blocks, `Avg+Max` pool) · `branch_width=256` · channel `token_dropout=0.15` (`Dropout2d`) · `branch_dropout=0.40`.
 > * **Fusion & Classifier:** Isotropic 1-scalar hypersphere residual $v_{\text{final}}=\text{Norm}(v_{\text{base}}+\alpha\,v_{\text{spatial}})$ · `alpha_init=0.05` (`0.0` for Zero-Shot) · 100% frozen 8-template text prototypes $W_{\text{text}}$.
-> * **Optimization & Selection:** **32 epochs** · `AdamW` (`lr_branch=3e-4`, `lr_alpha=2e-3`, `weight_decay=5e-2`, grad clip `1.0`) · `CosineAnnealingLR(eta_min=1e-6)` · `batch_size=32` · **train** `label_smoothing=0.1` · **validation checkpoint selection** `label_smoothing=0.0` (unsmoothed true NLL) · `seed=42`, `cudnn.deterministic=True`.
+> * **Optimization & Selection:** **32 epochs** · `AdamW` (`lr_branch=3e-4`, `lr_alpha=2e-3`, `weight_decay=5e-2`, grad clip `1.0`) · `CosineAnnealingLR(eta_min=lr_min=1e-6)` · `batch_size=32` · **train** `label_smoothing=0.1` · **validation checkpoint selection** `label_smoothing=0.0` (unsmoothed true NLL) · `seed=42`, `cudnn.deterministic=True`.
 
 ---
 
@@ -60,13 +60,15 @@
 |---|---|---:|---:|---:|---:|---:|---|---|---|---|---|
 | **`A2.0`** | **Anchor (`lr=3e-4, w=256, wd=5e-2, drop=.15/.40`)** *(from `A1.2`)* | `3,937,451` *(0.91%)* | `4.68 GB` | `28` | **`0.4446`** | `90.67` | **`91.15` / `98.12`** | **`91.28` / `98.03`** | **`+11.87` / `+12.01`** | `1.135 / 39.00` | `[.194, .364, .442]` |
 | **`A2.1`** | **Lower LR:** `lr_branch = 1e-4` | `3,937,451` *(0.91%)* | `4.68 GB` | `29` | **`0.4232`** | `91.33` | `91.25` / `98.29` | `91.18` / `98.39` | `+11.98` / `+11.91` | `1.156 / 43.66` | `[.128, .431, .441]` |
-| `A2.2` | **Higher LR:** `lr_branch = 6e-4` | `3,937,451` *(0.91%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
+| `A2.2` | **Higher LR:** `lr_branch = 6e-4` | `3,937,451` *(0.91%)* | `4.68 GB` | `31` | `0.4445` | `90.83` | `90.84` / `98.26` | `90.85` / `98.27` | `+11.56` / `+11.58` | `1.132 / 38.54` | `[.224, .366, .410]` |
 | `A2.3` | **Compact Width:** `branch_width = 128` | `1,360,555` *(0.32%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
 | `A2.4` | **Wider Pyramid:** `branch_width = 384` | `7,739,051` *(1.77%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
 | `A2.5` | **Light Reg:** `weight_decay=1e-2, token_dropout=0.05, branch_dropout=0.20` | `3,937,451` *(0.91%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
 | `A2.6` | **Heavy Reg:** `weight_decay=1e-1, token_dropout=0.25, branch_dropout=0.50` | `3,937,451` *(0.91%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
+| `A2.1b` | **Lower LR (bracket):** `lr_branch = 5e-5` *(schedule unchanged)* | `3,937,451` *(0.91%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
+| `A2.7` | **Higher LR floor:** `lr_branch = 1e-4`, `lr_min = 1e-5` (cosine ends at 10% of peak instead of ~0) | `3,937,451` *(0.91%)* | — | — | — | — | — / — | — / — | — / — | — / — | — |
 
-* **Interim leader (lowest `Val Loss`):** `A2.1` (`lr_branch=1e-4`, `val_loss 0.4232` vs. `0.4446`; test `+0.10 / -0.10` vs. `A2.0`, i.e. within noise; train acc `98.2%` vs. `99.2%` → less memorization). Since `1e-4` is the lowest LR in the grid, an extra `A2.1b` (`lr_branch=5e-5`) is run only if `A2.2` (`6e-4`) confirms the downward trend.
+* **Interim leader (lowest `Val Loss`):** `A2.1` (`lr_branch=1e-4`, `val_loss 0.4232` vs. `0.4446`; test `+0.10 / -0.10` vs. `A2.0`, i.e. within noise; train acc `98.2%` vs. `99.2%` → less memorization). `A2.2` (`6e-4`) tied `A2.0` on `val_loss` (`0.4445` vs `0.4446`) and was worse on test, so the optimum lies at `<= 1e-4`; `A2.1b` (`5e-5`) brackets it from below, and `A2.7` tests the cosine floor separately (one factor at a time). Combine only the winners in a final confirmation run.
 * **Locked Optimal Hyperparameters $\theta^*$ (lowest `Val Loss`):** `TBD after Table A2`
 
 ---

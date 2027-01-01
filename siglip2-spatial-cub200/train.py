@@ -53,6 +53,7 @@ STRUCTURAL_KEYS = (
     "epochs",
     "lr_branch",
     "lr_alpha",
+    "lr_min",
     "weight_decay",
     "label_smoothing",
     "seed",
@@ -262,7 +263,7 @@ def main() -> None:
     print(f"[model] {ARCH_VERSION} | trainable={n_train:,} frozen={n_frozen:,} "
           f"({100.0 * n_train / (n_train + n_frozen):.2f}% trainable) | "
           f"layers={model.selected_layers} cbam={cfg.use_cbam} scales={cfg.pyramid_scales} | "
-          f"width={cfg.branch_width} lr={cfg.lr_branch:.1e} wd={cfg.weight_decay:g} "
+          f"width={cfg.branch_width} lr={cfg.lr_branch:.1e}->{cfg.lr_min:.0e} wd={cfg.weight_decay:g} "
           f"drop={cfg.token_dropout:g}/{cfg.branch_dropout:g} | seed={cfg.seed}")
     print(f"[loss] train label_smoothing={cfg.label_smoothing:g} | val_loss label_smoothing=0.0 (unsmoothed true NLL)")
 
@@ -271,7 +272,7 @@ def main() -> None:
         {"params": model.gate_parameters(), "lr": cfg.lr_alpha, "weight_decay": 0.0},
     ]
     optimizer = torch.optim.AdamW(param_groups)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cfg.epochs, eta_min=1e-6)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cfg.epochs, eta_min=cfg.lr_min)
     train_criterion = nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing)
     val_criterion = nn.CrossEntropyLoss(label_smoothing=0.0)
     scaler = torch.amp.GradScaler("cuda", enabled=use_cuda)
